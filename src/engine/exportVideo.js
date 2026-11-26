@@ -1,0 +1,170 @@
+/**
+ * MP4 書き出し(WebCodecs + mediabunny)。音は曲だけ(差し替え動画の音は入れない)。
+ * 差し替え / レイヤーの動画は <video> をシークせず、mediabunny でデコードしたコマを使う
+ * (シークだとコマが間に合わずに止まったり黒くなったりするため。PiyopiyoToonz と同じやり方)。
+ */
+import {
+  ALL_FORMATS,
+  AudioBufferSource,
+  BlobSource,
+  BufferTarget,
+  CanvasSink,
+  CanvasSource,
+  Input,
+  Mp4OutputFormat,
+  Output,
+  QUALITY_HIGH,
+  canEncodeAudio,
+  canEncodeVideo,
+} from 'mediabunny'
+import { drawFrame } from './render.js'
+import { spanAt } from './project.js'
+
+const even = (n) => Math.max(2, Math.round(n / 2) * 2)
+
+function aborted(signal) {
+  if (signal?.aborted) {
+    const e = new Error('書き出しをやめました')
+    e.name = 'AbortError'
+    throw e
+  }
+}
+
+/** 各コマで、どの動画素材のどの時刻が要るか */
+function videoTimes(project, spans, store, total, fps, from) {
+  const map = new Map() // assetId → times[]
+  const need = (id, i, time) => {
+    const item = store.get(id)
+    if (!item || item.kind !== 'video') return
+    if (!map.has(id)) map.set(id, new Array(total).fill(null))
+    const dur = item.duration || 0
+    map.get(id)[i] = Math.min(Math.max(0, time), Math.max(0, dur - 0.01)) + 0.002
+  }
+  for (let i = 0; i < total; i++) {
+    const t = from + i / fps
+    const span = spanAt(spans, t)
+    if (!span) continue
+    const local = t - span.start
+    const c = span.cut
+    if (c.replace?.assetId) need(c.replace.assetId, i, (c.replace.offset ?? 0) + local)
+    for (const l of c.layers) if (l.visible && l.type === 'video') need(l.assetId, i, local + (l.offset ?? 0))
+  }
+  return map
+}
+
+async function openReader(file, times) {
+  let input = null
+  try {
+    input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+    const track = await input.getPrimaryVideoTrack()
+    if (!track || !(await track.canDecode())) {
+      input.dispose()
+      return null
+    }
+    const sink = new CanvasSink(track, { poolSize: 0 })
+    const gen = sink.canvasesAtTimestamps(times.filter((t) => t != null))
+    let last = null
+    return {
+      async at(i) {
+        if (times[i] == null) return last
+        const { value } = await gen.next()
+        if (value?.canvas) last = value.canvas
+        return last
+      },
+      async close() {
+        await gen.return?.()
+        input.dispose()
+      },
+    }
+  } catch {
+    input?.dispose()
+    return null
+  }
+}
+
+/** 曲の from〜to を切り出した AudioBuffer(無ければ null) */
+function sliceMusic(buffer, from, to, volume = 1) {
+  if (!buffer) return null
+  const sr = buffer.sampleRate
+  const len = Math.max(1, Math.round((to - from) * sr))
+  const out = new AudioBuffer({ length: len, numberOfChannels: buffer.numberOfChannels, sampleRate: sr })
+  const s = Math.round(from * sr)
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const src = buffer.getChannelData(ch).subarray(s, s + len)
+    const dst = out.getChannelData(ch)
+    for (let i = 0; i < src.length; i++) dst[i] = src[i] * volume
+  }
+  return out
+}
+
+/**
+ * opts: project, spans, store, three, from, to, scale(0〜1、解像度の縮小), placeholder, music(AudioBuffer), onProgress, signal
+ */
+export async function exportMp4(opts) {
+  const { project: p, spans, store, three, from = 0, to, scale = 1, placeholder = true, music, volume = 1, onProgress, signal } = opts
+  const fps = p.fps
+  const W = even(p.width * scale)
+  const H = even(p.height * scale)
+  if (typeof VideoEncoder === 'undefined' || !(await canEncodeVideo('avc', { width: W, height: H, quality: QUALITY_HIGH }))) {
+    throw new Error('このブラウザでは MP4 の書き出し(H.264 エンコード)ができません。Chrome / Edge / 新しい Safari をお使いください')
+  }
+  const total = Math.max(1, Math.round((to - from) * fps))
+  const canvas = document.createElement('canvas')
+  canvas.width = W
+  canvas.height = H
+  const ctx = canvas.getContext('2d', { alpha: false })
+
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() })
+  const video = new CanvasSource(canvas, { codec: 'avc', quality: QUALITY_HIGH })
+  output.addVideoTrack(video, { frameRate: fps })
+  const audio = sliceMusic(music, from, to, volume)
+  let audioSource = null
+  if (audio && (await canEncodeAudio('aac'))) {
+    audioSource = new AudioBufferSource({ codec: 'aac', quality: QUALITY_HIGH })
+    output.addAudioTrack(audioSource)
+  }
+  await output.start()
+
+  const readers = new Map()
+  for (const [id, times] of videoTimes(p, spans, store, total, fps, from)) {
+    const r = await openReader(store.get(id).file, times)
+    if (r) readers.set(id, r)
+  }
+  const frames = new Map()
+  const getVideo = (item) => frames.get(item.id) ?? null
+
+  try {
+    for (let i = 0; i < total; i++) {
+      aborted(signal)
+      frames.clear()
+      for (const [id, r] of readers) {
+        const c = await r.at(i)
+        if (c) frames.set(id, c)
+      }
+      const t = from + i / fps
+      drawFrame(ctx, { project: p, spans, t, store, width: W, height: H, three, getVideo, placeholder })
+      await video.add(i / fps, 1 / fps, { keyFrame: i % (fps * 2) === 0 })
+      if (i % 3 === 0) onProgress?.(i + 1, total, '映像を書き出し中…')
+    }
+  } finally {
+    for (const r of readers.values()) await r.close().catch(() => {})
+  }
+  if (audioSource) {
+    onProgress?.(total, total, '曲を載せています…')
+    await audioSource.add(audio)
+  }
+  aborted(signal)
+  await output.finalize()
+  return { blob: new Blob([output.target.buffer], { type: 'video/mp4' }), noAudio: !!audio && !audioSource }
+}
+
+/** 今のコマを PNG にする(生成 AI などへ渡す下絵・レイアウト用) */
+export async function exportPng(opts) {
+  const { project: p, spans, store, three, t, placeholder = false, getVideo } = opts
+  const canvas = document.createElement('canvas')
+  canvas.width = p.width
+  canvas.height = p.height
+  const ctx = canvas.getContext('2d')
+  drawFrame(ctx, { project: p, spans, t, store, width: p.width, height: p.height, three, getVideo, placeholder })
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+}

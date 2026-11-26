@@ -1,0 +1,185 @@
+/**
+ * 1コマを canvas に描く(プレビューと書き出しで共通)。
+ *   下地 … 差し替え(動画 / 画像) > 3D レイアウト > 仮表示(カット番号)
+ *   その上に 2D レイヤー(画像・動画・ペイント)を、リストの順に奥から重ねる
+ */
+import { cutName, layerPose, spanAt } from './project.js'
+
+export function fmtTime(t, fps) {
+  const s = Math.max(0, t)
+  const m = Math.floor(s / 60)
+  const sec = Math.floor(s % 60)
+  const f = Math.floor((s - Math.floor(s)) * fps + 1e-6)
+  return `${m}:${String(sec).padStart(2, '0')}+${String(f).padStart(2, '0')}`
+}
+
+/** 素材を枠いっぱいに(cover)/ 収まるように(contain)置く矩形 */
+export function fitRect(sw, sh, dw, dh, mode = 'cover') {
+  if (!sw || !sh) return { x: 0, y: 0, w: dw, h: dh }
+  const k = mode === 'contain' ? Math.min(dw / sw, dh / sh) : Math.max(dw / sw, dh / sh)
+  const w = sw * k
+  const h = sh * k
+  return { x: (dw - w) / 2, y: (dh - h) / 2, w, h }
+}
+
+function drawPlaceholder(ctx, span, W, H, fps) {
+  const c = span.cut
+  const g = ctx.createLinearGradient(0, 0, W, H)
+  g.addColorStop(0, '#24252b')
+  g.addColorStop(1, '#17181c')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, W, H)
+  ctx.fillStyle = c.color
+  ctx.fillRect(0, 0, W, Math.max(4, H * 0.012))
+  ctx.globalAlpha = 0.9
+  ctx.fillStyle = c.color
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font = `700 ${Math.round(H * 0.22)}px system-ui, sans-serif`
+  ctx.fillText(`C${String(span.number).padStart(2, '0')}`, W / 2, H * 0.44)
+  ctx.globalAlpha = 0.8
+  ctx.fillStyle = '#e8e8ea'
+  if (c.label) {
+    ctx.font = `500 ${Math.round(H * 0.06)}px system-ui, sans-serif`
+    ctx.fillText(c.label, W / 2, H * 0.64)
+  }
+  ctx.font = `400 ${Math.round(H * 0.035)}px ui-monospace, monospace`
+  ctx.globalAlpha = 0.55
+  const len = span.end - span.start
+  ctx.fillText(`${fmtTime(span.start, fps)} – ${fmtTime(span.end, fps)}  (${len.toFixed(2)}s / ${Math.round(len * fps)}f)`, W / 2, H * 0.76)
+  if (c.memo) {
+    ctx.font = `400 ${Math.round(H * 0.032)}px system-ui, sans-serif`
+    ctx.fillText(c.memo.split('\n')[0].slice(0, 60), W / 2, H * 0.84)
+  }
+  ctx.globalAlpha = 1
+}
+
+/** 素材の描ける要素。動画は getVideo に任せる(プレビューは <video>、書き出しはデコード済みの絵) */
+function source(store, assetId, time, getVideo) {
+  const item = store.get(assetId)
+  if (!item) return null
+  if (item.kind === 'video') {
+    const el = getVideo(item, time)
+    return el ? { el, w: item.width, h: item.height } : null
+  }
+  if (item.kind === 'image') return { el: item.el, w: item.width, h: item.height }
+  return null
+}
+
+/**
+ * opts:
+ *   project, spans, t, store
+ *   width, height   … 描く大きさ(プロジェクト解像度でなくてよい。座標は比で合わせる)
+ *   three           … ThreeRenderer(無ければ 3D は描かない)
+ *   getVideo(item, time) → 描ける要素
+ *   placeholder     … 何も無いカットにカット番号を出す
+ *   badge           … 左上にカット番号を小さく出す(プレビュー用)
+ *   hideLayer       … 描かないレイヤー id(ペイント中のレイヤーなど)
+ */
+export function drawFrame(ctx, opts) {
+  const { project: p, spans, t, store, width: W, height: H, three, getVideo, placeholder = true, badge = false, hideLayer = null } = opts
+  ctx.save()
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.globalAlpha = 1
+  ctx.globalCompositeOperation = 'source-over'
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, W, H)
+
+  const span = spanAt(spans, t)
+  if (!span) {
+    ctx.restore()
+    return null
+  }
+  const cut = span.cut
+  const local = t - span.start
+
+  let based = false
+  if (cut.replace?.assetId) {
+    const src = source(store, cut.replace.assetId, (cut.replace.offset ?? 0) + local, getVideo)
+    if (src) {
+      const r = fitRect(src.w, src.h, W, H, cut.replace.fit ?? 'cover')
+      ctx.drawImage(src.el, r.x, r.y, r.w, r.h)
+      based = true
+    }
+  }
+  if (!based && cut.three?.enabled && three) {
+    const rw = Math.max(2, Math.round(W))
+    const rh = Math.max(2, Math.round(H))
+    const canvas = three.render(cut.three, local, rw, rh, store)
+    if (canvas) {
+      ctx.drawImage(canvas, 0, 0, W, H)
+      based = true
+    }
+  }
+  if (!based && placeholder) drawPlaceholder(ctx, span, W, H, p.fps)
+
+  const k = W / p.width
+  for (const layer of cut.layers) {
+    if (!layer.visible || layer.id === hideLayer) continue
+    const src = source(store, layer.assetId, local + (layer.offset ?? 0), getVideo)
+    if (!src) continue
+    const pose = layerPose(layer, local)
+    if (pose.opacity <= 0) continue
+    // ペイントはいつもプロジェクト解像度で描いてあるので、その大きさで置く
+    const w = layer.type === 'paint' ? p.width : layer.width || src.w
+    const h = layer.type === 'paint' ? p.height : layer.height || src.h
+    ctx.save()
+    ctx.globalAlpha = Math.min(1, pose.opacity)
+    ctx.globalCompositeOperation = layer.blend || 'source-over'
+    ctx.translate(W / 2 + pose.x * k, H / 2 + pose.y * k)
+    ctx.rotate((pose.rot * Math.PI) / 180)
+    ctx.scale(pose.scale * k, pose.scale * k)
+    ctx.drawImage(src.el, -w / 2, -h / 2, w, h)
+    ctx.restore()
+  }
+
+  if (badge) {
+    const s = Math.max(11, Math.round(H * 0.035))
+    ctx.font = `600 ${s}px system-ui, sans-serif`
+    const text = cutName(span)
+    const tw = ctx.measureText(text).width
+    ctx.globalAlpha = 0.75
+    ctx.fillStyle = '#000'
+    ctx.fillRect(8, 8, tw + s, s * 1.6)
+    ctx.globalAlpha = 1
+    ctx.fillStyle = cut.color
+    ctx.fillRect(8, 8, 4, s * 1.6)
+    ctx.fillStyle = '#fff'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(text, 8 + s * 0.55, 8 + s * 0.8)
+  }
+  ctx.restore()
+  return span
+}
+
+/** レイヤーの、ステージ(W×H)上の四隅(当たり判定と枠表示に使う) */
+export function layerCorners(project, layer, local, W, store) {
+  const item = store.get(layer.assetId)
+  const w = layer.type === 'paint' ? project.width : layer.width || item?.width || 0
+  const h = layer.type === 'paint' ? project.height : layer.height || item?.height || 0
+  const pose = layerPose(layer, local)
+  const k = W / project.width
+  const H = (project.height / project.width) * W
+  const cx = W / 2 + pose.x * k
+  const cy = H / 2 + pose.y * k
+  const a = (pose.rot * Math.PI) / 180
+  const cos = Math.cos(a) * pose.scale * k
+  const sin = Math.sin(a) * pose.scale * k
+  return [
+    [-w / 2, -h / 2],
+    [w / 2, -h / 2],
+    [w / 2, h / 2],
+    [-w / 2, h / 2],
+  ].map(([x, y]) => [cx + x * cos - y * sin, cy + x * sin + y * cos])
+}
+
+export function pointInPoly(pt, poly) {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i]
+    const [xj, yj] = poly[j]
+    if (yi > pt[1] !== yj > pt[1] && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) inside = !inside
+  }
+  return inside
+}

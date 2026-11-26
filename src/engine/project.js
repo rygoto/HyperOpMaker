@@ -1,0 +1,365 @@
+/**
+ * プロジェクト(OP / MV 1本)のデータと、それを扱う純粋な関数。
+ *
+ * 時間はすべて「曲の頭からの秒」。カットは開始時刻だけを持ち、終わりは次のカットの頭
+ * (最後のカットは曲の終わり)。だから曲を流しながら好きなタイミングでカットを足していける。
+ *
+ * 座標は 2D がプロジェクト解像度のピクセルで、画面の中央が (0, 0)、右と下が正。
+ * 回転は度(時計回りが正)。
+ */
+import { uid } from './ids.js'
+
+export const APP_ID = 'op-maker'
+export const PROJECT_VERSION = 1
+
+export const CUT_COLORS = ['#e85d75', '#f0a04b', '#e8d34f', '#6cc56c', '#4fb3d9', '#7b7ff0', '#c06ee0', '#8a8f98']
+
+export function newProject() {
+  return {
+    app: APP_ID,
+    version: PROJECT_VERSION,
+    title: '無題のOP',
+    width: 1920,
+    height: 1080,
+    fps: 24,
+    bpm: 0, // 0 = グリッドなし
+    beatOffset: 0,
+    duration: 90, // 曲が無いときの尺(秒)
+    music: null, // { assetId, name, volume }
+    assets: {}, // id → { id, name, kind, path }
+    cuts: [newCut(0, 0)],
+  }
+}
+
+export function newCut(start, index = 0) {
+  return {
+    id: uid('cut'),
+    start: Math.max(0, start),
+    label: '',
+    memo: '',
+    color: CUT_COLORS[index % CUT_COLORS.length],
+    replace: null, // { assetId, offset } … 動画 / 画像で丸ごと差し替え(音は使わない)
+    three: null, // 3D レイアウト(three.js)
+    layers: [],
+  }
+}
+
+/** 2D レイヤー。image / video / paint は素材(assetId)を持つ */
+export function newLayer(type, { name, assetId = null, width = 0, height = 0 } = {}) {
+  return {
+    id: uid('ly'),
+    type, // 'image' | 'video' | 'paint'
+    name: name ?? (type === 'paint' ? 'ペイント' : type),
+    assetId,
+    width, // 素材の元の大きさ(ペイントはプロジェクト解像度)
+    height,
+    visible: true,
+    blend: 'source-over',
+    base: { x: 0, y: 0, scale: 1, rot: 0, opacity: 1 },
+    keys: [], // { id, t(カット頭からの秒), x, y, scale, rot, opacity, ease }
+  }
+}
+
+export const KEY_PROPS = ['x', 'y', 'scale', 'rot', 'opacity']
+
+/* ---------------- カットの並び ---------------- */
+
+export function projectDuration(p, musicDuration = 0) {
+  return Math.max(0.5, musicDuration > 0 ? musicDuration : p.duration || 0)
+}
+
+export function sortCuts(cuts) {
+  return [...cuts].sort((a, b) => a.start - b.start)
+}
+
+/** カットの [start, end) とその番号(1 始まり) */
+export function cutSpans(p, duration) {
+  const cuts = sortCuts(p.cuts)
+  return cuts.map((c, i) => ({
+    cut: c,
+    index: i,
+    number: i + 1,
+    start: c.start,
+    end: i + 1 < cuts.length ? cuts[i + 1].start : Math.max(c.start, duration),
+  }))
+}
+
+/** 時刻 t のカット(span)。t が最初のカットより前なら最初のカット */
+export function spanAt(spans, t) {
+  if (spans.length === 0) return null
+  let found = spans[0]
+  for (const s of spans) {
+    if (s.start <= t + 1e-9) found = s
+    else break
+  }
+  return found
+}
+
+export const cutName = (span) => (span.cut.label ? `C${pad(span.number)} ${span.cut.label}` : `C${pad(span.number)}`)
+export const pad = (n, w = 2) => String(n).padStart(w, '0')
+
+/**
+ * 時刻 t にカットを足す。すでにそこ(minGap 以内)にカットの頭があれば足さない。
+ * 足したカットの id(足さなかったら null)と新しいプロジェクトを返す
+ */
+export function addCutAt(p, t, minGap = 1 / 24) {
+  const time = Math.max(0, t)
+  if (p.cuts.some((c) => Math.abs(c.start - time) < minGap)) return { project: p, id: null }
+  const cut = newCut(time, p.cuts.length)
+  return { project: { ...p, cuts: sortCuts([...p.cuts, cut]) }, id: cut.id }
+}
+
+/** カットを消す。そのぶんは前のカットが伸びて埋める。最後の1つは消さない */
+export function removeCut(p, id) {
+  if (p.cuts.length <= 1) return p
+  let cuts = p.cuts.filter((c) => c.id !== id)
+  // 先頭のカットを消したら、次のカットを 0 秒からにする(頭に穴を空けない)
+  cuts = sortCuts(cuts)
+  if (cuts[0].start > 0 && !p.cuts.some((c) => c.id !== id && c.start === 0)) {
+    cuts = [{ ...cuts[0], start: 0 }, ...cuts.slice(1)]
+  }
+  return { ...p, cuts }
+}
+
+/** カットの頭を動かす。前後のカットを越えないように挟む(先頭のカットは 0 のまま) */
+export function moveCutStart(p, id, t, minLen = 1 / 24) {
+  const cuts = sortCuts(p.cuts)
+  const i = cuts.findIndex((c) => c.id === id)
+  if (i <= 0) return p
+  const lo = cuts[i - 1].start + minLen
+  const hi = i + 1 < cuts.length ? cuts[i + 1].start - minLen : Infinity
+  const start = Math.min(hi, Math.max(lo, t))
+  return updateCut(p, id, { start })
+}
+
+export function updateCut(p, id, patch) {
+  return {
+    ...p,
+    cuts: p.cuts.map((c) => (c.id === id ? { ...c, ...(typeof patch === 'function' ? patch(c) : patch) } : c)),
+  }
+}
+
+export function updateLayer(p, cutId, layerId, patch) {
+  return updateCut(p, cutId, (c) => ({
+    layers: c.layers.map((l) => (l.id === layerId ? { ...l, ...(typeof patch === 'function' ? patch(l) : patch) } : l)),
+  }))
+}
+
+/* ---------------- 拍(BPM)グリッド ---------------- */
+
+export function beatLength(p) {
+  return p.bpm > 0 ? 60 / p.bpm : 0
+}
+
+/** 近い拍に吸着(BPM が無ければフレームに) */
+export function snapTime(p, t, { beats = true } = {}) {
+  const bl = beatLength(p)
+  if (beats && bl > 0) {
+    const n = Math.round((t - (p.beatOffset || 0)) / bl)
+    return Math.max(0, (p.beatOffset || 0) + n * bl)
+  }
+  return Math.max(0, Math.round(t * p.fps) / p.fps)
+}
+
+export const frameOf = (p, t) => Math.round(t * p.fps)
+
+/* ---------------- モーション(キーフレーム) ---------------- */
+
+const EASES = {
+  linear: (x) => x,
+  in: (x) => x * x,
+  out: (x) => 1 - (1 - x) * (1 - x),
+  inout: (x) => (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2),
+  hold: () => 0,
+}
+export const EASE_NAMES = { linear: '等速', inout: 'ゆっくり出入り', in: 'ゆっくり出る', out: 'ゆっくり止まる', hold: '止め(パッと切替)' }
+
+export function ease(name, x) {
+  return (EASES[name] ?? EASES.linear)(Math.min(1, Math.max(0, x)))
+}
+
+/**
+ * レイヤーの、カット頭から local 秒の時点の姿勢。
+ * キーが無ければ base。キーが1つ以上あればキーの間を補間(前後ははみ出さず端のキーで止める)。
+ * 補間のカーブは「区間の始まりのキー」の ease を使う
+ */
+export function layerPose(layer, local) {
+  const keys = layer.keys
+  if (!keys || keys.length === 0) return { ...layer.base }
+  const sorted = keys.length > 1 ? [...keys].sort((a, b) => a.t - b.t) : keys
+  if (local <= sorted[0].t) return pick(sorted[0])
+  const last = sorted[sorted.length - 1]
+  if (local >= last.t) return pick(last)
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i]
+    const b = sorted[i + 1]
+    if (local >= a.t && local <= b.t) {
+      const span = b.t - a.t
+      const k = span > 0 ? ease(a.ease, (local - a.t) / span) : 1
+      const out = {}
+      for (const prop of KEY_PROPS) out[prop] = a[prop] + (b[prop] - a[prop]) * k
+      return out
+    }
+  }
+  return pick(last)
+}
+
+const pick = (k) => ({ x: k.x, y: k.y, scale: k.scale, rot: k.rot, opacity: k.opacity })
+
+/**
+ * local 秒の時点の姿勢を pose にする。
+ * キーが無いレイヤーは base を書き換える(動かないレイヤー)。
+ * キーがあれば、その時刻(1コマ以内)のキーを書き換え、無ければキーを足す。
+ * autoKey が false なら、キーがあってもキーは作らず全キーを同じだけずらす(全体の位置合わせ)
+ */
+export function setPose(layer, local, pose, { fps = 24, autoKey = true } = {}) {
+  const next = { ...layerPose(layer, local), ...pose }
+  if (!layer.keys || layer.keys.length === 0) return { ...layer, base: next }
+  if (!autoKey) {
+    const cur = layerPose(layer, local)
+    const d = {}
+    for (const prop of KEY_PROPS) d[prop] = next[prop] - cur[prop]
+    return {
+      ...layer,
+      keys: layer.keys.map((k) => {
+        const out = { ...k }
+        for (const prop of KEY_PROPS) out[prop] = k[prop] + d[prop]
+        return out
+      }),
+    }
+  }
+  const tol = 0.5 / fps
+  const hit = layer.keys.find((k) => Math.abs(k.t - local) <= tol)
+  if (hit) return { ...layer, keys: layer.keys.map((k) => (k === hit ? { ...k, ...next } : k)) }
+  return { ...layer, keys: [...layer.keys, { id: uid('k'), t: local, ease: 'inout', ...next }].sort((a, b) => a.t - b.t) }
+}
+
+/** 今の姿勢でキーを打つ(キーが無いレイヤーなら、base と同じ姿勢の最初のキーになる) */
+export function addKey(layer, local, { fps = 24 } = {}) {
+  const pose = layerPose(layer, local)
+  const tol = 0.5 / fps
+  if (layer.keys.some((k) => Math.abs(k.t - local) <= tol)) return layer
+  return { ...layer, keys: [...layer.keys, { id: uid('k'), t: local, ease: 'inout', ...pose }].sort((a, b) => a.t - b.t) }
+}
+
+export function removeKey(layer, keyId) {
+  const keys = layer.keys.filter((k) => k.id !== keyId)
+  // 最後のキーを消したら、その姿勢で止まったレイヤーに戻す
+  if (keys.length === 0) {
+    const k = layer.keys.find((x) => x.id === keyId)
+    return { ...layer, keys, base: k ? pick(k) : layer.base }
+  }
+  return { ...layer, keys }
+}
+
+/* ---------------- 3D カメラ ---------------- */
+
+/** 3D のカメラ姿勢(カット頭から local 秒)。キーの間を補間 */
+export function cameraPose(three, local) {
+  const keys = three?.camera?.keys ?? []
+  const fallback = three?.camera?.base ?? DEFAULT_CAMERA
+  if (keys.length === 0) return { ...fallback }
+  const sorted = [...keys].sort((a, b) => a.t - b.t)
+  if (local <= sorted[0].t) return camPick(sorted[0])
+  const last = sorted[sorted.length - 1]
+  if (local >= last.t) return camPick(last)
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i]
+    const b = sorted[i + 1]
+    if (local >= a.t && local <= b.t) {
+      const span = b.t - a.t
+      const k = span > 0 ? ease(a.ease, (local - a.t) / span) : 1
+      const lerp3 = (u, v) => u.map((x, j) => x + (v[j] - x) * k)
+      return { pos: lerp3(a.pos, b.pos), target: lerp3(a.target, b.target), fov: a.fov + (b.fov - a.fov) * k, roll: (a.roll ?? 0) + ((b.roll ?? 0) - (a.roll ?? 0)) * k }
+    }
+  }
+  return camPick(last)
+}
+
+const camPick = (k) => ({ pos: [...k.pos], target: [...k.target], fov: k.fov, roll: k.roll ?? 0 })
+
+export const DEFAULT_CAMERA = { pos: [0, 1.6, 6], target: [0, 1, 0], fov: 40, roll: 0 }
+
+export function newThree() {
+  return {
+    enabled: true,
+    sky: '#9cc7e8',
+    ground: '#6f8f5a',
+    fog: 0,
+    sun: { dir: [0.5, 1, 0.3], intensity: 2.2 },
+    objects: [],
+    camera: { base: { ...DEFAULT_CAMERA }, keys: [] },
+  }
+}
+
+export const PRIMITIVES = {
+  cube: '立方体',
+  sphere: '球',
+  cylinder: '円柱',
+  cone: '円錐',
+  plane: '板(地面)',
+  landscape: '地形',
+  billboard: '看板(画像)',
+}
+
+export function newObject3D(type, extra = {}) {
+  const base = {
+    id: uid('ob'),
+    type,
+    name: PRIMITIVES[type] ?? type,
+    pos: [0, type === 'plane' || type === 'landscape' ? 0 : 0.5, 0],
+    rot: [0, 0, 0], // 度、XYZ
+    scale: type === 'plane' ? [20, 1, 20] : type === 'landscape' ? [60, 6, 60] : [1, 1, 1],
+    color: type === 'plane' ? '#7a9a62' : type === 'landscape' ? '#7f9b66' : '#d9d4c7',
+    seed: type === 'landscape' ? Math.floor(Math.random() * 10000) : 0,
+    assetId: null, // billboard の画像
+  }
+  return { ...base, ...extra }
+}
+
+/* ---------------- 素材の使われ方 ---------------- */
+
+/** プロジェクトの中で使われている素材 id */
+export function usedAssetIds(p) {
+  const ids = new Set()
+  if (p.music?.assetId) ids.add(p.music.assetId)
+  for (const c of p.cuts) {
+    if (c.replace?.assetId) ids.add(c.replace.assetId)
+    for (const l of c.layers) if (l.assetId) ids.add(l.assetId)
+    for (const o of c.three?.objects ?? []) if (o.assetId) ids.add(o.assetId)
+  }
+  return ids
+}
+
+/** 使われていない素材を表から落とす(保存の前に) */
+export function pruneAssets(p) {
+  const used = usedAssetIds(p)
+  const assets = {}
+  for (const [id, a] of Object.entries(p.assets)) if (used.has(id)) assets[id] = a
+  return { ...p, assets }
+}
+
+/* ---------------- 読み込み時の検査 ---------------- */
+
+export function parseProject(text) {
+  let data
+  try {
+    data = typeof text === 'string' ? JSON.parse(text) : text
+  } catch {
+    throw new Error('プロジェクトファイルが読めません(JSON が壊れています)')
+  }
+  if (!data || data.app !== APP_ID) throw new Error('OP Maker のプロジェクトではありません')
+  const base = newProject()
+  const p = { ...base, ...data }
+  p.assets = data.assets && typeof data.assets === 'object' ? data.assets : {}
+  p.cuts = Array.isArray(data.cuts) && data.cuts.length > 0 ? data.cuts : base.cuts
+  p.cuts = sortCuts(
+    p.cuts.map((c, i) => ({
+      ...newCut(0, i),
+      ...c,
+      layers: (c.layers ?? []).map((l) => ({ ...newLayer(l.type), ...l, base: { ...newLayer(l.type).base, ...l.base }, keys: l.keys ?? [] })),
+    })),
+  )
+  delete p.bundle
+  return p
+}

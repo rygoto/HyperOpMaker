@@ -1,0 +1,363 @@
+import { useEffect, useRef } from 'react'
+import { beatLength, snapTime, spanAt } from '../engine/project.js'
+import { fmtTime } from '../engine/render.js'
+import { useLatest } from '../hooks.js'
+
+const RULER = 22
+const CUTS = 46
+const KEYS = 18
+const BAR = 12
+
+/**
+ * 曲ベースのタイムライン。
+ *   上から 目盛り(拍) / カット / 選んだレイヤーのキー / 波形 / 全体バー
+ * 目盛り・波形をタップ / ドラッグで再生位置、カットの境目をドラッグでカットの頭を動かす。
+ * 2本指 / ホイールで左右に送る、ピンチ / Ctrl+ホイールで拡大縮小、下の全体バーでも送れる
+ */
+export default function Timeline({ project, spans, duration, player, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onSeal, onSelectCut }) {
+  const wrapRef = useRef(null)
+  const canvasRef = useRef(null)
+  const view = useRef({ left: 0, pps: 40, w: 0, h: 0 })
+  const dirty = useRef(true)
+  const props = useLatest({ project, spans, duration, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onSeal, onSelectCut })
+
+  useEffect(() => {
+    dirty.current = true
+  }, [project, spans, duration, peaks, layer, layerSpan, snap])
+
+  useEffect(() => {
+    // 曲が入ったら全体が見える倍率から
+    const w = view.current.w || 800
+    view.current.pps = Math.max(8, Math.min(200, (w - 20) / Math.max(1, duration)))
+    view.current.left = 0
+    dirty.current = true
+  }, [duration])
+
+  useEffect(() => {
+    const wrap = wrapRef.current
+    const fit = () => {
+      const { width, height } = wrap.getBoundingClientRect()
+      const c = canvasRef.current
+      const dpr = Math.min(2, window.devicePixelRatio || 1)
+      c.width = Math.round(width * dpr)
+      c.height = Math.round(height * dpr)
+      c.style.width = `${width}px`
+      c.style.height = `${height}px`
+      view.current.w = width
+      view.current.h = height
+      view.current.dpr = dpr
+      dirty.current = true
+    }
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(wrap)
+    return () => ro.disconnect()
+  }, [])
+
+  const clampView = () => {
+    const v = view.current
+    const { duration: d } = props.current
+    v.pps = Math.max(2, Math.min(1200, v.pps))
+    const maxLeft = Math.max(0, d - (v.w - 40) / v.pps)
+    v.left = Math.max(0, Math.min(maxLeft, v.left))
+  }
+
+  /* ---------------- 描く ---------------- */
+  useEffect(() => {
+    let raf = 0
+    let lastT = -1
+    const ctx = canvasRef.current.getContext('2d')
+    const loop = () => {
+      raf = requestAnimationFrame(loop)
+      const t = player.time()
+      const v = view.current
+      if (player.playing) {
+        // 再生ヘッドが右端に来たらめくる
+        const x = (t - v.left) * v.pps
+        if (x > v.w - 30 || x < 0) {
+          v.left = t - 20 / v.pps
+          clampView()
+          dirty.current = true
+        }
+      }
+      if (!dirty.current && t === lastT) return
+      dirty.current = false
+      lastT = t
+      draw(ctx, t)
+    }
+    raf = requestAnimationFrame(loop)
+    return () => cancelAnimationFrame(raf)
+  }, [player])
+
+  const draw = (ctx, t) => {
+    const { project: p, spans: sp, duration: d, peaks: pk, layer: ly, layerSpan: ls } = props.current
+    const v = view.current
+    const { w, h, dpr } = v
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, w, h)
+    ctx.fillStyle = '#141519'
+    ctx.fillRect(0, 0, w, h)
+    const X = (s) => (s - v.left) * v.pps
+    const endX = Math.min(w, X(d))
+    const waveTop = RULER + CUTS + KEYS
+    const waveH = h - waveTop - BAR
+
+    // 拍のグリッド
+    const bl = beatLength(p)
+    if (bl > 0 && bl * v.pps > 4) {
+      const first = Math.floor((v.left - p.beatOffset) / bl)
+      for (let n = first; ; n++) {
+        const s = p.beatOffset + n * bl
+        const x = X(s)
+        if (x > endX) break
+        if (x < 0) continue
+        const bar = ((n % 4) + 4) % 4 === 0
+        ctx.fillStyle = bar ? 'rgba(255,255,255,0.13)' : 'rgba(255,255,255,0.05)'
+        ctx.fillRect(Math.round(x), RULER, 1, h - RULER - BAR)
+        if (bar && bl * 4 * v.pps > 28) {
+          ctx.fillStyle = '#7d8190'
+          ctx.font = '10px system-ui'
+          ctx.fillText(String(Math.floor(n / 4) + 1), x + 3, RULER - 4)
+        }
+      }
+    }
+
+    // 秒の目盛り
+    ctx.fillStyle = '#1c1d23'
+    ctx.fillRect(0, 0, w, RULER)
+    const steps = [1 / 24, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60]
+    const step = steps.find((s) => s * v.pps >= 60) ?? 60
+    ctx.fillStyle = '#9da1ad'
+    ctx.font = '10px ui-monospace, monospace'
+    for (let s = Math.floor(v.left / step) * step; X(s) < endX; s += step) {
+      const x = X(s)
+      if (x < 0) continue
+      ctx.fillRect(Math.round(x), RULER - 6, 1, 6)
+      ctx.fillText(fmtTime(s, p.fps), x + 3, 11)
+    }
+
+    // 波形
+    if (pk && pk.length) {
+      const mid = waveTop + waveH / 2
+      ctx.fillStyle = '#3d7ea6'
+      const perSec = 100
+      for (let x = 0; x < endX; x++) {
+        const s0 = v.left + x / v.pps
+        const s1 = v.left + (x + 1) / v.pps
+        let m = 0
+        for (let i = Math.floor(s0 * perSec); i < Math.min(pk.length, Math.ceil(s1 * perSec)); i++) if (pk[i] > m) m = pk[i]
+        const hh = Math.max(1, m * waveH * 0.48)
+        ctx.fillRect(x, mid - hh, 1, hh * 2)
+      }
+    } else {
+      ctx.fillStyle = '#5b5f6b'
+      ctx.font = '12px system-ui'
+      ctx.fillText('曲を読み込むと波形が出ます(曲が無くても、尺を決めてカットを並べられます)', 10, waveTop + waveH / 2)
+    }
+
+    // カット
+    for (const s of sp) {
+      const x0 = X(s.start)
+      const x1 = X(s.end)
+      if (x1 < 0 || x0 > w) continue
+      const c = s.cut
+      ctx.fillStyle = c.color
+      ctx.globalAlpha = 0.28
+      ctx.fillRect(x0, RULER, x1 - x0, CUTS)
+      ctx.globalAlpha = 1
+      ctx.fillRect(x0, RULER, Math.max(2, Math.min(4, x1 - x0)), CUTS)
+      ctx.fillStyle = 'rgba(255,255,255,0.08)'
+      ctx.fillRect(x0, RULER + CUTS + KEYS, 1, waveH)
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(x0 + 5, RULER, Math.max(0, x1 - x0 - 7), CUTS)
+      ctx.clip()
+      ctx.fillStyle = '#fff'
+      ctx.font = '600 13px system-ui'
+      ctx.fillText(`C${String(s.number).padStart(2, '0')}`, x0 + 8, RULER + 17)
+      ctx.font = '11px system-ui'
+      ctx.fillStyle = '#d4d6dd'
+      const icons = (c.replace ? '🎞' : '') + (c.three?.enabled ? '🧊' : '') + (c.layers.length ? `▤${c.layers.length}` : '')
+      ctx.fillText(`${c.label || ''} ${icons}`.trim(), x0 + 8, RULER + 35)
+      ctx.restore()
+    }
+    // 尺の終わりより後ろ
+    if (endX < w) {
+      ctx.fillStyle = 'rgba(0,0,0,0.45)'
+      ctx.fillRect(endX, 0, w - endX, h)
+    }
+
+    // キー
+    ctx.fillStyle = '#18191e'
+    ctx.fillRect(0, RULER + CUTS, w, KEYS)
+    if (ly && ls) {
+      ctx.fillStyle = 'rgba(79,179,217,0.12)'
+      ctx.fillRect(X(ls.start), RULER + CUTS, X(ls.end) - X(ls.start), KEYS)
+      ctx.fillStyle = '#ffd25e'
+      for (const k of ly.keys) {
+        const x = X(ls.start + k.t)
+        const y = RULER + CUTS + KEYS / 2
+        ctx.beginPath()
+        ctx.moveTo(x, y - 6)
+        ctx.lineTo(x + 6, y)
+        ctx.lineTo(x, y + 6)
+        ctx.lineTo(x - 6, y)
+        ctx.closePath()
+        ctx.fill()
+      }
+    }
+
+    // 全体バー
+    ctx.fillStyle = '#1c1d23'
+    ctx.fillRect(0, h - BAR, w, BAR)
+    if (d > 0) {
+      const a = (v.left / d) * w
+      const b = Math.min(w, ((v.left + v.w / v.pps) / d) * w)
+      ctx.fillStyle = '#3a3d48'
+      ctx.fillRect(a, h - BAR + 2, Math.max(8, b - a), BAR - 4)
+      for (const s of sp) {
+        ctx.fillStyle = s.cut.color
+        ctx.fillRect((s.start / d) * w, h - BAR, 1, BAR)
+      }
+      ctx.fillStyle = '#fff'
+      ctx.fillRect((t / d) * w, h - BAR, 2, BAR)
+    }
+
+    // 再生ヘッド
+    const px = X(t)
+    ctx.fillStyle = '#ff5a5a'
+    ctx.fillRect(Math.round(px) - 1, 0, 2, h - BAR)
+    ctx.beginPath()
+    ctx.moveTo(px - 6, 0)
+    ctx.lineTo(px + 6, 0)
+    ctx.lineTo(px, 8)
+    ctx.fill()
+  }
+
+  /* ---------------- 操作 ---------------- */
+  const pointers = useRef(new Map())
+  const drag = useRef(null)
+
+  const pos = (e) => {
+    const r = canvasRef.current.getBoundingClientRect()
+    return [e.clientX - r.left, e.clientY - r.top]
+  }
+  const timeAt = (x) => view.current.left + x / view.current.pps
+
+  const onPointerDown = (e) => {
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const [x, y] = pos(e)
+    pointers.current.set(e.pointerId, [x, y])
+    const v = view.current
+    const P = props.current
+    if (pointers.current.size === 2) {
+      const pts = [...pointers.current.values()]
+      drag.current = { type: 'pinch', pts, left: v.left, pps: v.pps }
+      return
+    }
+    if (pointers.current.size > 2) return
+    if (y > v.h - BAR) {
+      drag.current = { type: 'bar' }
+      v.left = (x / v.w) * P.duration - v.w / v.pps / 2
+      clampView()
+      dirty.current = true
+      return
+    }
+    if (y >= RULER && y < RULER + CUTS) {
+      // カットの境目(先頭のカット以外)
+      const hitEdge = P.spans.slice(1).find((s) => Math.abs((s.start - v.left) * v.pps - x) < 7)
+      if (hitEdge) {
+        drag.current = { type: 'cut', id: hitEdge.cut.id, key: `cut-${Date.now()}` }
+        return
+      }
+      const s = spanAt(P.spans, timeAt(x))
+      if (s) P.onSelectCut(s)
+      drag.current = { type: 'none' }
+      return
+    }
+    if (y >= RULER + CUTS && y < RULER + CUTS + KEYS && P.layer && P.layerSpan) {
+      const k = P.layer.keys.find((k) => Math.abs((P.layerSpan.start + k.t - v.left) * v.pps - x) < 7)
+      if (k) {
+        drag.current = { type: 'key', id: k.id, key: `key-${Date.now()}`, moved: false, t: P.layerSpan.start + k.t }
+        return
+      }
+    }
+    drag.current = { type: 'seek' }
+    P.onSeek(Math.max(0, Math.min(P.duration, timeAt(x))))
+  }
+
+  const onPointerMove = (e) => {
+    if (!pointers.current.has(e.pointerId)) return
+    const [x, y] = pos(e)
+    pointers.current.set(e.pointerId, [x, y])
+    const d = drag.current
+    if (!d) return
+    const v = view.current
+    const P = props.current
+    if (d.type === 'pinch') {
+      const now = [...pointers.current.values()]
+      if (now.length < 2) return
+      const d0 = Math.abs(d.pts[1][0] - d.pts[0][0]) || 1
+      const d1 = Math.abs(now[1][0] - now[0][0]) || 1
+      const m0 = (d.pts[0][0] + d.pts[1][0]) / 2
+      const m1 = (now[0][0] + now[1][0]) / 2
+      const anchor = d.left + m0 / d.pps
+      v.pps = d.pps * Math.min(4, Math.max(0.25, d1 / d0))
+      v.left = anchor - m1 / v.pps
+      clampView()
+      dirty.current = true
+    } else if (d.type === 'bar') {
+      v.left = (x / v.w) * P.duration - v.w / v.pps / 2
+      clampView()
+      dirty.current = true
+    } else if (d.type === 'seek') {
+      P.onSeek(Math.max(0, Math.min(P.duration, timeAt(x))))
+    } else if (d.type === 'cut') {
+      let t = timeAt(x)
+      if (P.snap && !e.altKey) t = snapTime(P.project, t)
+      P.onMoveCut(d.id, t, d.key)
+    } else if (d.type === 'key') {
+      let t = timeAt(x)
+      if (P.snap && !e.altKey) t = snapTime(P.project, t, { beats: false })
+      d.moved = true
+      P.onMoveKey(d.id, t - P.layerSpan.start, d.key)
+    }
+  }
+
+  const onPointerUp = (e) => {
+    pointers.current.delete(e.pointerId)
+    const d = drag.current
+    if (pointers.current.size === 0) {
+      if (d?.type === 'cut' || (d?.type === 'key' && d.moved)) props.current.onSeal()
+      if (d?.type === 'key' && !d.moved) props.current.onSeek(d.t)
+      drag.current = null
+    }
+  }
+
+  useEffect(() => {
+    const c = canvasRef.current
+    const onWheel = (e) => {
+      e.preventDefault()
+      const v = view.current
+      if (e.ctrlKey || e.metaKey) {
+        const [x] = pos(e)
+        const anchor = v.left + x / v.pps
+        v.pps *= Math.exp(-e.deltaY * 0.004)
+        clampView()
+        v.left = anchor - x / v.pps
+      } else {
+        v.left += (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / v.pps
+      }
+      clampView()
+      dirty.current = true
+    }
+    c.addEventListener('wheel', onWheel, { passive: false })
+    return () => c.removeEventListener('wheel', onWheel)
+  }, [])
+
+  return (
+    <div className="timeline" ref={wrapRef}>
+      <canvas ref={canvasRef} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} />
+    </div>
+  )
+}

@@ -1,0 +1,105 @@
+// 純粋なロジックの確認: node scripts/test-logic.mjs
+import assert from 'node:assert/strict'
+import {
+  newProject, addCutAt, cutSpans, spanAt, removeCut, moveCutStart, newLayer, layerPose, setPose, addKey, removeKey,
+  snapTime, cameraPose, newThree, parseProject, pruneAssets,
+} from '../src/engine/project.js'
+import { writeZip, readZip } from '../src/engine/zip.js'
+
+let n = 0
+const test = async (name, fn) => {
+  await fn()
+  n++
+  console.log('ok -', name)
+}
+
+await test('カットを足すと時刻順に並び、番号が振られる', () => {
+  let p = newProject()
+  p = addCutAt(p, 10).project
+  p = addCutAt(p, 4).project
+  const s = cutSpans(p, 20)
+  assert.deepEqual(s.map((x) => [x.number, x.start, x.end]), [[1, 0, 4], [2, 4, 10], [3, 10, 20]])
+  assert.equal(spanAt(s, 5).number, 2)
+  assert.equal(spanAt(s, 10).number, 3)
+  assert.equal(addCutAt(p, 4.01).id, null, '同じ所には足さない')
+})
+
+await test('カットを消すと前のカットが伸びる / 先頭を消すと次が 0 秒から', () => {
+  let p = newProject()
+  p = addCutAt(p, 5).project
+  p = addCutAt(p, 8).project
+  const [a, b] = p.cuts
+  const q = removeCut(p, b.id)
+  assert.deepEqual(cutSpans(q, 10).map((x) => [x.start, x.end]), [[0, 8], [8, 10]])
+  const r = removeCut(p, a.id)
+  assert.equal(cutSpans(r, 10)[0].start, 0)
+  assert.equal(removeCut(removeCut(r, r.cuts[0].id), r.cuts[1].id).cuts.length, 1, '最後の1つは残る')
+})
+
+await test('カットの頭は前後のカットを越えない', () => {
+  let p = newProject()
+  p = addCutAt(p, 5).project
+  p = addCutAt(p, 8).project
+  const mid = p.cuts[1]
+  assert.ok(moveCutStart(p, mid.id, 100).cuts.find((c) => c.id === mid.id).start < 8)
+  assert.ok(moveCutStart(p, mid.id, -3).cuts.find((c) => c.id === mid.id).start > 0)
+  assert.equal(moveCutStart(p, p.cuts[0].id, 3), p, '先頭は動かない')
+})
+
+await test('拍への吸着', () => {
+  const p = { ...newProject(), bpm: 120, beatOffset: 0.1 }
+  assert.equal(snapTime(p, 0.64), 0.6)
+  assert.equal(snapTime({ ...p, bpm: 0 }, 0.51), 12 / 24)
+})
+
+await test('キーの補間と自動キー', () => {
+  let l = newLayer('image')
+  l = setPose(l, 0.5, { x: 100 })
+  assert.equal(l.keys.length, 0, 'キーが無ければ base を動かす')
+  assert.equal(l.base.x, 100)
+  l = addKey(l, 0)
+  l = setPose(l, 1, { x: 300 })
+  assert.equal(l.keys.length, 2)
+  l = { ...l, keys: l.keys.map((k) => ({ ...k, ease: 'linear' })) }
+  assert.equal(layerPose(l, 0.5).x, 200)
+  assert.equal(layerPose(l, 5).x, 300, '最後のキーより後ろは止まる')
+  const shifted = setPose(l, 0.5, { x: 250 }, { autoKey: false })
+  assert.deepEqual(shifted.keys.map((k) => k.x), [150, 350], '自動キーを切ると全キーがずれる')
+  const one = removeKey(removeKey(l, l.keys[1].id), l.keys[0].id)
+  assert.equal(one.keys.length, 0)
+  assert.equal(one.base.x, 100, '最後のキーを消すとその姿勢で止まる')
+})
+
+await test('カメラの補間', () => {
+  const t = newThree()
+  t.camera.keys = [
+    { id: 'a', t: 0, pos: [0, 0, 10], target: [0, 0, 0], fov: 40, ease: 'linear' },
+    { id: 'b', t: 2, pos: [0, 0, 0], target: [0, 0, -10], fov: 20, ease: 'linear' },
+  ]
+  const m = cameraPose(t, 1)
+  assert.deepEqual(m.pos, [0, 0, 5])
+  assert.equal(m.fov, 30)
+})
+
+await test('プロジェクトの読み直しと未使用素材の掃除', () => {
+  let p = newProject()
+  p.assets = { a: { id: 'a', name: 'x.png' }, b: { id: 'b', name: 'y.png' } }
+  p.cuts[0].layers = [{ ...newLayer('image'), assetId: 'a' }]
+  const pr = pruneAssets(p)
+  assert.deepEqual(Object.keys(pr.assets), ['a'])
+  const back = parseProject(JSON.stringify(pr))
+  assert.equal(back.cuts[0].layers[0].assetId, 'a')
+  assert.throws(() => parseProject('{"app":"other"}'))
+})
+
+await test('無圧縮 ZIP の往復(日本語の名前)', async () => {
+  const blob = await writeZip([
+    { name: 'project.json', blob: new Blob(['{"a":1}']) },
+    { name: 'assets/x/絵.png', blob: new Blob([new Uint8Array([1, 2, 3])]) },
+  ])
+  const m = await readZip(blob)
+  assert.equal(await m.get('project.json').text(), '{"a":1}')
+  assert.deepEqual([...new Uint8Array(await m.get('assets/x/絵.png').arrayBuffer())], [1, 2, 3])
+})
+
+console.log(`\n${n} 件 OK`)
