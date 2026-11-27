@@ -5,8 +5,8 @@ import { useLatest } from '../hooks.js'
 
 const RULER = 22
 const CUTS = 46
-const KEYS = 18
-const BAR = 12
+const KEYS = 24
+const BAR = 16
 
 /**
  * 曲ベースのタイムライン。
@@ -250,6 +250,8 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
     pointers.current.set(e.pointerId, [x, y])
     const v = view.current
     const P = props.current
+    // 指は太いので、境目やキーをつかめる幅を広げる
+    const grab = e.pointerType === 'touch' ? 16 : e.pointerType === 'pen' ? 10 : 7
     if (pointers.current.size === 2) {
       const pts = [...pointers.current.values()]
       drag.current = { type: 'pinch', pts, left: v.left, pps: v.pps }
@@ -265,7 +267,7 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
     }
     if (y >= RULER && y < RULER + CUTS) {
       // カットの境目(先頭のカット以外)
-      const hitEdge = P.spans.slice(1).find((s) => Math.abs((s.start - v.left) * v.pps - x) < 7)
+      const hitEdge = P.spans.slice(1).find((s) => Math.abs((s.start - v.left) * v.pps - x) < grab)
       if (hitEdge) {
         drag.current = { type: 'cut', id: hitEdge.cut.id, key: `cut-${Date.now()}` }
         return
@@ -276,7 +278,7 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
       return
     }
     if (y >= RULER + CUTS && y < RULER + CUTS + KEYS && P.layer && P.layerSpan) {
-      const k = P.layer.keys.find((k) => Math.abs((P.layerSpan.start + k.t - v.left) * v.pps - x) < 7)
+      const k = P.layer.keys.find((k) => Math.abs((P.layerSpan.start + k.t - v.left) * v.pps - x) < grab)
       if (k) {
         drag.current = { type: 'key', id: k.id, key: `key-${Date.now()}`, moved: false, t: P.layerSpan.start + k.t }
         return

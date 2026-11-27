@@ -14,8 +14,8 @@
 }
 
 * { box-sizing: border-box; }
-html, body, #root { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; overscroll-behavior: none; }
-body { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+html, body, #root { margin: 0; height: 100%; height: 100dvh; background: var(--bg); color: var(--text); overflow: hidden; overscroll-behavior: none; }
+body { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; -webkit-text-size-adjust: 100%; touch-action: manipulation; }
 input, textarea, select { -webkit-user-select: text; user-select: text; }
 
 button, .button {
@@ -33,7 +33,8 @@ button, .button {
   white-space: nowrap;
   touch-action: manipulation;
 }
-button:hover:not(:disabled), .button:hover { border-color: #444756; }
+@media (hover: hover) { button:hover:not(:disabled), .button:hover { border-color: #444756; } }
+button:active:not(:disabled), .button:active { background: #2b2d36; }
 button:disabled { opacity: 0.4; cursor: default; }
 button.primary { background: #2a6f8f; border-color: #3a8db3; }
 button.danger { color: #ff9a9e; }
@@ -98,8 +99,13 @@ label.inline { display: inline-flex; margin: 0; white-space: nowrap; }
   .main { grid-template-columns: minmax(0, 1fr) 300px; }
   .narrow-only { display: inline-flex; }
 }
-@media (max-width: 700px) and (orientation: portrait) {
-  .main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+/* 縦向き(iPad の縦持ちを含む): プレビューの下にパネルを置く */
+@media (max-width: 1100px) and (orientation: portrait) {
+  .main { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .main.no-panel { grid-template-rows: minmax(0, 1fr); }
+  .main .stage { aspect-ratio: 16 / 9; max-height: 52vh; }
+  .main.no-panel .stage { aspect-ratio: auto; max-height: none; }
+  .main .inspector { border-left: 0; border-top: 1px solid var(--line); }
 }
 
 .stage { position: relative; display: flex; align-items: center; justify-content: center; min-height: 0; min-width: 0; padding: 8px; background: #0b0b0e; }
@@ -123,7 +129,7 @@ label.inline { display: inline-flex; margin: 0; white-space: nowrap; }
 .box { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; }
 .list { list-style: none; margin: 6px 0; padding: 0; }
 .list li { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 5px; cursor: pointer; min-height: 34px; }
-.list li:hover { background: #22232b; }
+@media (hover: hover) { .list li:hover { background: #22232b; } }
 .list li.on { background: #1f3a48; }
 .list li.muted { cursor: default; font-size: 12px; }
 .list.keys li { cursor: default; }
@@ -136,7 +142,7 @@ label.inline { display: inline-flex; margin: 0; white-space: nowrap; }
 
 /* ---------- ダイアログ ---------- */
 .modal-back { position: fixed; inset: 0; background: rgba(0,0,0,0.55); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
-.dialog { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; width: min(520px, 100%); max-height: 90vh; overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,0.5); }
+.dialog { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; width: min(520px, 100%); max-height: 90vh; max-height: 90dvh; -webkit-overflow-scrolling: touch; overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,0.5); }
 .dialog h3 { margin: 0 0 10px; }
 .dialog h4 { margin: 14px 0 4px; }
 .dialog progress { width: 100%; }
@@ -178,3 +184,37 @@ label.inline { display: inline-flex; margin: 0; white-space: nowrap; }
 .key-chip { display: inline-flex; gap: 2px; align-items: center; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 2px; }
 .key-chip.on { border-color: var(--key); }
 .key-chip select { min-height: 26px; font-size: 12px; }
+
+/* ---------- タッチ(iPad など) ---------- */
+.touch-only { display: none; }
+@media (pointer: coarse) {
+  :root { font-size: 14px; }
+  .touch-only { display: inline-flex; }
+  .narrow-only { display: inline-flex; }
+
+  /* 指で押しやすい大きさ(44px 前後) */
+  button, .button { min-height: 40px; padding: 8px 12px; }
+  button.small, button.icon { min-height: 34px; padding: 4px 9px; }
+  .transport .play { min-width: 56px; font-size: 18px; }
+  .seg button { min-width: 44px; justify-content: center; }
+
+  /* 16px 未満だと iOS が入力のたびに画面を拡大してしまう */
+  input, select, textarea { font-size: 16px; min-height: 36px; }
+  input[type='color'] { width: 44px; height: 36px; }
+  input[type='checkbox'], input[type='radio'] { width: 22px; height: 22px; }
+  input[type='range'] { min-height: 32px; }
+  label.inline { min-height: 40px; padding: 0 2px; }
+
+  .list li { min-height: 44px; }
+  .swatch { width: 32px; height: 32px; }
+  .key-chip select { min-height: 34px; font-size: 16px; }
+
+  /* 横に流すより折り返す(はみ出したボタンに気づけないので) */
+  .transport { flex-wrap: wrap; row-gap: 4px; }
+  .transport .grow { flex-basis: 0; }
+  .topbar .title { width: 140px; }
+  .modal-bar, .paint-colors { padding: 6px 10px; gap: 8px; }
+  .three-side label { min-height: 40px; }
+  .vec input { min-height: 36px; }
+  .inspector { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
+}

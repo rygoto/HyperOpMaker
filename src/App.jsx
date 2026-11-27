@@ -15,7 +15,7 @@ import { drawFrame, fmtTime } from './engine/render.js'
 import { packProject, unpackProject, isBundleFile } from './engine/bundle.js'
 import { exportMp4, exportPng } from './engine/exportVideo.js'
 import { exportBlender } from './engine/blender.js'
-import { idbDelete, idbGet, idbPut, pickSaveTarget, writeSaveTarget, discardSaveTarget, canPickSaveFile } from './engine/saveFile.js'
+import { idbDelete, idbGet, idbPut, pickSaveTarget, writeSaveTarget, discardSaveTarget, canPickSaveFile, isIPadLike } from './engine/saveFile.js'
 import { uid } from './engine/ids.js'
 import { useHistory, usePlayerTime, useStoreVersion } from './hooks.js'
 
@@ -320,6 +320,9 @@ export default function App() {
   }
 
   /* ---------------- 保存 / 開く ---------------- */
+  // iPad / iPhone は .opm を知らないので、accept で絞るとファイルアプリで選べない(灰色になる)。
+  // iPad では絞らずに何でも選ばせ、中身で判定する
+  const projectAccept = isIPadLike() ? undefined : '.opm,.zip,application/zip'
   const fileBase = (project.title || 'OP').replace(/[\\/:*?"<>|]/g, '_')
 
   const saveProject = async () => {
@@ -598,7 +601,7 @@ export default function App() {
         <button onClick={newProj}>新規</button>
         <label className="button">
           開く
-          <input type="file" accept=".opm,.zip,application/zip" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) openProject(f) }} />
+          <input type="file" accept={projectAccept} hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) openProject(f) }} />
         </label>
         <button onClick={saveProject} title="素材ごと1ファイル(.opm)に保存 Ctrl+S">💾 保存(.opm)</button>
         <button onClick={() => setExportOpen(true)}>📤 書き出し</button>
@@ -629,7 +632,9 @@ export default function App() {
       <div className="transport">
         <button onClick={() => seek(0)} title="先頭へ (Home)">⏮</button>
         <button onClick={() => gotoCut(-1)} title="前のカット (Shift+←)">⇤</button>
+        <button className="touch-only" onClick={() => step(-1)} title="1コマ戻す (←)">‹</button>
         <button className="play" onClick={togglePlay} title="再生 / 停止 (Space)">{playing ? '⏸' : '▶'}</button>
+        <button className="touch-only" onClick={() => step(1)} title="1コマ送る (→)">›</button>
         <button onClick={() => gotoCut(1)} title="次のカット (Shift+→)">⇥</button>
         <span className="time num">{fmtTime(t, project.fps)}</span>
         <span className="muted num">/ {fmtTime(duration, project.fps)}</span>
