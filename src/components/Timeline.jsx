@@ -174,7 +174,17 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
       ctx.clip()
       ctx.fillStyle = '#fff'
       ctx.font = '600 13px system-ui'
-      ctx.fillText(`C${String(s.number).padStart(2, '0')}`, x0 + 8, RULER + 17)
+      const num = `C${String(s.number).padStart(2, '0')}`
+      ctx.fillText(num, x0 + 8, RULER + 17)
+      // カットの尺(秒.ミリ秒)を右上に小さく。番号とぶつかるほど狭いときは出さない
+      const numW = ctx.measureText(num).width
+      ctx.font = '10px ui-monospace, monospace'
+      const lenText = `${(s.end - s.start).toFixed(3)}s`
+      const lenW = ctx.measureText(lenText).width
+      if (x1 - x0 - 8 - numW - 14 >= lenW) {
+        ctx.fillStyle = '#b9bcc6'
+        ctx.fillText(lenText, x1 - 6 - lenW, RULER + 16)
+      }
       ctx.font = '11px system-ui'
       ctx.fillStyle = '#d4d6dd'
       const icons = (c.replace ? '🎞' : '') + (c.three?.enabled ? '🧊' : '') + (c.layers.length ? `▤${c.layers.length}` : '')
@@ -232,6 +242,20 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
     ctx.lineTo(px + 6, 0)
     ctx.lineTo(px, 8)
     ctx.fill()
+
+    // 再生ヘッドの横に、いまのカットの頭からの時間(秒.ミリ秒)
+    const cur = spanAt(sp, t)
+    if (cur && px >= 0 && px <= w) {
+      ctx.font = '10px ui-monospace, monospace'
+      const label = `C${String(cur.number).padStart(2, '0')} +${(t - cur.start).toFixed(3)}s`
+      const lw = ctx.measureText(label).width + 8
+      // 右に収まらなければ左側に出す
+      const lx = px + 8 + lw <= w ? px + 8 : px - 8 - lw
+      ctx.fillStyle = 'rgba(20,21,25,0.9)'
+      ctx.fillRect(lx, 2, lw, RULER - 5)
+      ctx.fillStyle = '#ff8a8a'
+      ctx.fillText(label, lx + 4, 14)
+    }
   }
 
   /* ---------------- 操作 ---------------- */

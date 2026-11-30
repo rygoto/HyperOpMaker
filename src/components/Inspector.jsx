@@ -57,7 +57,7 @@ export default function Inspector({ project, span, local, assets, selectedLayerI
           <input className="grow" placeholder="カット名(例: タイトル、サビ頭)" value={cut.label} onChange={(e) => a.updateCut({ label: e.target.value }, 'label-' + cut.id)} />
         </div>
         <div className="muted small-text">
-          {fmtTime(span.start, project.fps)} – {fmtTime(span.end, project.fps)} ・ {len.toFixed(2)}秒 / {Math.round(len * project.fps)}コマ
+          {fmtTime(span.start, project.fps)} – {fmtTime(span.end, project.fps)} ・ {len.toFixed(3)}秒 / {Math.round(len * project.fps)}コマ
         </div>
         <div className="colors">
           {CUT_COLORS.map((c) => (
@@ -210,7 +210,7 @@ function LayerPanel({ project, layer, local, len, actions: a }) {
             <button className="small danger" onClick={() => a.removeKey(layer.id, k.id)}>✕</button>
           </li>
         ))}
-        {keys.length === 0 && <li className="muted">キーが無いレイヤーは止まったまま。キーを2つ以上打つと間を動きます(カット {len.toFixed(2)}秒)</li>}
+        {keys.length === 0 && <li className="muted">キーが無いレイヤーは止まったまま。キーを2つ以上打つと間を動きます(カット {len.toFixed(3)}秒)</li>}
       </ul>
     </section>
   )
