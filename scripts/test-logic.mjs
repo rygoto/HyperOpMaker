@@ -24,6 +24,16 @@ await test('カットを足すと時刻順に並び、番号が振られる', ()
   assert.equal(addCutAt(p, 4.01).id, null, '同じ所には足さない')
 })
 
+await test('コマの途中にあるカットの頭は、近いフレームの区切りにそろう(書き出しで前のカットが1コマ残らない)', () => {
+  let p = { ...newProject(), fps: 30 }
+  p = addCutAt(p, 2.04).project // 61.2 コマ目
+  const s = cutSpans(p, 10)
+  assert.equal(s[1].start, 61 / 30)
+  assert.equal(s[0].end, 61 / 30)
+  assert.equal(spanAt(s, 61 / 30).number, 2, '61 コマ目はもう新しいカット')
+  assert.equal(spanAt(s, 60 / 30).number, 1)
+})
+
 await test('カットを消すと前のカットが伸びる / 先頭を消すと次が 0 秒から', () => {
   let p = newProject()
   p = addCutAt(p, 5).project

@@ -62,7 +62,9 @@ async function openReader(file, times) {
       return null
     }
     const sink = new CanvasSink(track, { poolSize: 0 })
-    const gen = sink.canvasesAtTimestamps(times.filter((t) => t != null))
+    // 最初のコマの時刻が 0 より後ろの動画(エンコーダによってよくある)だと、頭のコマが取れずに抜けるので寄せる
+    const first = (await track.getFirstTimestamp().catch(() => 0)) || 0
+    const gen = sink.canvasesAtTimestamps(times.filter((t) => t != null).map((t) => Math.max(t, first)))
     let last = null
     return {
       async at(i) {

@@ -75,13 +75,20 @@ export function sortCuts(cuts) {
 /** カットの [start, end) とその番号(1 始まり) */
 export function cutSpans(p, duration) {
   const cuts = sortCuts(p.cuts)
-  return cuts.map((c, i) => ({
-    cut: c,
-    index: i,
-    number: i + 1,
-    start: c.start,
-    end: i + 1 < cuts.length ? cuts[i + 1].start : Math.max(c.start, duration),
-  }))
+  // カットの頭はフレームの区切りにそろえる。拍吸着や再生中の打ち込みでコマの途中に頭が来ると、
+  // 書き出しのそのコマ(タイムライン上は新しいカットのコマ)に前のカットの絵が1コマ残ってしまうため
+  const fps = p.fps > 0 ? p.fps : 0
+  const q = (t) => (fps ? Math.round(t * fps) / fps : t)
+  return cuts.map((c, i) => {
+    const start = q(c.start)
+    return {
+      cut: c,
+      index: i,
+      number: i + 1,
+      start,
+      end: i + 1 < cuts.length ? Math.max(start, q(cuts[i + 1].start)) : Math.max(start, duration),
+    }
+  })
 }
 
 /** 時刻 t のカット(span)。t が最初のカットより前なら最初のカット */
