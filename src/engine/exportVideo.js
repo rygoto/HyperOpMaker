@@ -18,7 +18,7 @@ import {
   canEncodeVideo,
 } from 'mediabunny'
 import { drawFrame } from './render.js'
-import { spanAt } from './project.js'
+import { layerMediaTime, spanAt } from './project.js'
 
 const even = (n) => Math.max(2, Math.round(n / 2) * 2)
 
@@ -47,7 +47,11 @@ function videoTimes(project, spans, store, total, fps, from) {
     const local = t - span.start
     const c = span.cut
     if (c.replace?.assetId) need(c.replace.assetId, i, (c.replace.offset ?? 0) + local)
-    for (const l of c.layers) if (l.visible && l.type === 'video') need(l.assetId, i, local + (l.offset ?? 0))
+    for (const l of c.layers) {
+      if (!l.visible || l.type !== 'video') continue
+      const mt = layerMediaTime(l, local, store.get(l.assetId)?.duration ?? 0)
+      if (mt != null) need(l.assetId, i, mt)
+    }
   }
   return map
 }
@@ -61,7 +65,8 @@ async function openReader(file, times) {
       input.dispose()
       return null
     }
-    const sink = new CanvasSink(track, { poolSize: 0 })
+    // alpha: 透過動画(VP9 アルファの WebM など)を重ねたとき、黒い背景にならないように
+    const sink = new CanvasSink(track, { poolSize: 0, alpha: true })
     // 最初のコマの時刻が 0 より後ろの動画(エンコーダによってよくある)だと、頭のコマが取れずに抜けるので寄せる
     const first = (await track.getFirstTimestamp().catch(() => 0)) || 0
     const gen = sink.canvasesAtTimestamps(times.filter((t) => t != null).map((t) => Math.max(t, first)))

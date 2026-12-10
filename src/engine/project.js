@@ -57,7 +57,32 @@ export function newLayer(type, { name, assetId = null, width = 0, height = 0 } =
     blend: 'source-over',
     base: { x: 0, y: 0, scale: 1, rot: 0, opacity: 1 },
     keys: [], // { id, t(カット頭からの秒), x, y, scale, rot, opacity, ease }
+    // 動画だけが使う: start … カットの頭から何秒で出すか(マイナスなら途中から)、
+    // offset … 素材の何秒目から使うか、after … 素材が終わったら 'hold'(最後のコマで止める) / 'hide' / 'loop'
+    start: 0,
+    offset: 0,
+    after: 'hold',
   }
+}
+
+export const AFTER_NAMES = { hold: '最後のコマで止める', hide: '消える', loop: 'くり返す' }
+
+/**
+ * 動画レイヤーが、カットの頭から local 秒の時点で素材の何秒目を出すか。
+ * まだ出る前、または終わって消えるときは null。duration は素材の長さ(秒、0 なら不明)
+ */
+export function layerMediaTime(layer, local, duration = 0) {
+  const t = local - (layer.start ?? 0)
+  if (t < -1e-6) return null
+  const inPoint = layer.offset ?? 0
+  const len = duration > 0 ? duration - inPoint : 0
+  if (len > 0 && t >= len) {
+    const after = layer.after ?? 'hold'
+    if (after === 'hide') return null
+    if (after === 'loop') return inPoint + (t % len)
+    return duration
+  }
+  return inPoint + Math.max(0, t)
 }
 
 export const KEY_PROPS = ['x', 'y', 'scale', 'rot', 'opacity']

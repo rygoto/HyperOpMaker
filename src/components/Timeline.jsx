@@ -3,6 +3,16 @@ import { beatLength, snapTime, spanAt } from '../engine/project.js'
 import { fmtTime } from '../engine/render.js'
 import { useLatest } from '../hooks.js'
 
+/** 動画レイヤーが出ている範囲(曲の頭からの秒)。a: 出る時刻 / media: 素材が終わる時刻 / b: 消える時刻 */
+function videoRange(project, layer, ls) {
+  if (!layer || !ls || layer.type !== 'video') return null
+  const dur = project.assets[layer.assetId]?.duration ?? 0
+  const a = ls.start + (layer.start ?? 0)
+  const media = dur > 0 ? a + Math.max(0, dur - (layer.offset ?? 0)) : ls.end
+  const b = (layer.after ?? 'hold') === 'hide' ? media : ls.end
+  return { a, media: Math.min(media, b), b }
+}
+
 const RULER = 22
 const CUTS = 46
 const KEYS = 24
@@ -14,12 +24,12 @@ const BAR = 16
  * 目盛り・波形をタップ / ドラッグで再生位置、カットの境目をドラッグでカットの頭を動かす。
  * 2本指 / ホイールで左右に送る、ピンチ / Ctrl+ホイールで拡大縮小、下の全体バーでも送れる
  */
-export default function Timeline({ project, spans, duration, player, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onSeal, onSelectCut }) {
+export default function Timeline({ project, spans, duration, player, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onMoveLayerStart, onSeal, onSelectCut }) {
   const wrapRef = useRef(null)
   const canvasRef = useRef(null)
   const view = useRef({ left: 0, pps: 40, w: 0, h: 0 })
   const dirty = useRef(true)
-  const props = useLatest({ project, spans, duration, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onSeal, onSelectCut })
+  const props = useLatest({ project, spans, duration, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onMoveLayerStart, onSeal, onSelectCut })
 
   useEffect(() => {
     dirty.current = true
@@ -203,6 +213,26 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
     if (ly && ls) {
       ctx.fillStyle = 'rgba(79,179,217,0.12)'
       ctx.fillRect(X(ls.start), RULER + CUTS, X(ls.end) - X(ls.start), KEYS)
+      const vr = videoRange(p, ly, ls)
+      if (vr) {
+        // 動画が出ている範囲(濃い所が素材の再生中、薄い所は終わったあと)
+        const y0 = RULER + CUTS + 4
+        const a = Math.max(vr.a, ls.start)
+        ctx.fillStyle = 'rgba(232,93,117,0.55)'
+        if (vr.media > a) ctx.fillRect(X(a), y0, X(Math.min(vr.media, ls.end)) - X(a), KEYS - 8)
+        if (vr.b > vr.media) {
+          ctx.fillStyle = 'rgba(232,93,117,0.22)'
+          ctx.fillRect(X(Math.max(a, vr.media)), y0, X(Math.min(vr.b, ls.end)) - X(Math.max(a, vr.media)), KEYS - 8)
+        }
+        ctx.fillStyle = '#ff8fa3'
+        const sx = X(vr.a)
+        ctx.fillRect(sx - 1, RULER + CUTS, 3, KEYS)
+        ctx.beginPath()
+        ctx.moveTo(sx + 2, RULER + CUTS)
+        ctx.lineTo(sx + 9, RULER + CUTS)
+        ctx.lineTo(sx + 2, RULER + CUTS + 7)
+        ctx.fill()
+      }
       ctx.fillStyle = '#ffd25e'
       for (const k of ly.keys) {
         const x = X(ls.start + k.t)
@@ -307,6 +337,13 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
         drag.current = { type: 'key', id: k.id, key: `key-${Date.now()}`, moved: false, t: P.layerSpan.start + k.t }
         return
       }
+      // 動画レイヤーの帯(出す時刻をずらす)
+      const vr = videoRange(P.project, P.layer, P.layerSpan)
+      const tx = timeAt(x)
+      if (vr && tx >= Math.max(vr.a, P.layerSpan.start) - grab / v.pps && tx <= Math.min(vr.b, P.layerSpan.end)) {
+        drag.current = { type: 'lstart', grabOff: tx - vr.a, key: `lstart-${Date.now()}`, moved: false, t: vr.a }
+        return
+      }
     }
     drag.current = { type: 'seek' }
     P.onSeek(Math.max(0, Math.min(P.duration, timeAt(x))))
@@ -342,6 +379,11 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
       let t = timeAt(x)
       if (P.snap && !e.altKey) t = snapTime(P.project, t)
       P.onMoveCut(d.id, t, d.key)
+    } else if (d.type === 'lstart') {
+      let at = timeAt(x) - d.grabOff
+      if (P.snap && !e.altKey) at = snapTime(P.project, at)
+      d.moved = true
+      P.onMoveLayerStart(at - P.layerSpan.start, d.key)
     } else if (d.type === 'key') {
       let t = timeAt(x)
       if (P.snap && !e.altKey) t = snapTime(P.project, t, { beats: false })
@@ -354,8 +396,8 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
     pointers.current.delete(e.pointerId)
     const d = drag.current
     if (pointers.current.size === 0) {
-      if (d?.type === 'cut' || (d?.type === 'key' && d.moved)) props.current.onSeal()
-      if (d?.type === 'key' && !d.moved) props.current.onSeek(d.t)
+      if (d?.type === 'cut' || ((d?.type === 'key' || d?.type === 'lstart') && d.moved)) props.current.onSeal()
+      if ((d?.type === 'key' || d?.type === 'lstart') && !d.moved) props.current.onSeek(Math.max(0, d.t))
       drag.current = null
     }
   }

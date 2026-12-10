@@ -1,7 +1,7 @@
 // 純粋なロジックの確認: node scripts/test-logic.mjs
 import assert from 'node:assert/strict'
 import {
-  newProject, addCutAt, cutSpans, spanAt, removeCut, moveCutStart, newLayer, layerPose, setPose, addKey, removeKey,
+  newProject, addCutAt, cutSpans, spanAt, removeCut, moveCutStart, newLayer, layerPose, layerMediaTime, setPose, addKey, removeKey,
   snapTime, cameraPose, newThree, parseProject, pruneAssets,
 } from '../src/engine/project.js'
 import { writeZip, readZip } from '../src/engine/zip.js'
@@ -78,6 +78,21 @@ await test('キーの補間と自動キー', () => {
   const one = removeKey(removeKey(l, l.keys[1].id), l.keys[0].id)
   assert.equal(one.keys.length, 0)
   assert.equal(one.base.x, 100, '最後のキーを消すとその姿勢で止まる')
+})
+
+await test('動画レイヤーの出すタイミング', () => {
+  const l = { ...newLayer('video'), start: 1, offset: 0.5 }
+  assert.equal(layerMediaTime(l, 0.5, 4), null, '出す時刻より前は出ない')
+  assert.equal(layerMediaTime(l, 1, 4), 0.5, '出た瞬間は素材の頭(offset)')
+  assert.equal(layerMediaTime(l, 2, 4), 1.5)
+  assert.equal(layerMediaTime(l, 10, 4), 4, '終わったら最後のコマで止める')
+  assert.equal(layerMediaTime({ ...l, after: 'hide' }, 10, 4), null)
+  assert.equal(layerMediaTime({ ...l, after: 'loop' }, 1 + 3.5 + 0.25, 4), 0.75)
+  assert.equal(layerMediaTime({ ...newLayer('video'), start: -1 }, 0, 4), 1, 'マイナスなら途中から')
+  const old = { ...newLayer('video') }
+  delete old.start
+  delete old.after
+  assert.equal(layerMediaTime(old, 2, 0), 2, '前の版のデータ(start なし)はカットの頭から')
 })
 
 await test('カメラの補間', () => {

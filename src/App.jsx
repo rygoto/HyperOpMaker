@@ -672,6 +672,7 @@ export default function App() {
           const len = span.end - span.start
           setProject((p) => updateLayer(p, span.cut.id, selLayer.id, (l) => ({ keys: l.keys.map((k) => (k.id === keyId ? { ...k, t: Math.max(0, Math.min(len, lt)) } : k)).sort((a, b) => a.t - b.t) })), key)
         }}
+        onMoveLayerStart={(start, key) => setProject((p) => updateLayer(p, span.cut.id, selLayer.id, { start: Math.round(start * p.fps) / p.fps }), key)}
         onSeal={hist.seal}
       />
 

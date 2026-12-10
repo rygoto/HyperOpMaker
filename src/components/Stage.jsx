@@ -6,7 +6,7 @@ import { useLatest } from '../hooks.js'
 const MAX_PREVIEW_W = 1600
 
 /** プレビュー用: <video> を再生位置に合わせる(音は出さない) */
-function syncVideo(item, time, playing, fps) {
+function syncVideo(item, time, playing, fps, onSeeked) {
   const v = item.el
   const dur = item.duration || v.duration || 0
   const target = Math.min(Math.max(0, time), Math.max(0, dur - 0.05))
@@ -15,7 +15,11 @@ function syncVideo(item, time, playing, fps) {
     if (Math.abs(v.currentTime - target) > 0.25) v.currentTime = target
   } else {
     if (!v.paused) v.pause()
-    if (Math.abs(v.currentTime - target) > 0.5 / fps) v.currentTime = target
+    if (Math.abs(v.currentTime - target) > 0.5 / fps) {
+      v.currentTime = target
+      // 止まっているときはシークが終わってから絵が変わるので、終わったら描き直す(古いコマが残らないように)
+      if (onSeeked) v.addEventListener('seeked', onSeeked, { once: true })
+    }
   }
   return v
 }
@@ -81,7 +85,7 @@ export default function Stage({ project, spans, player, store, three, storeVersi
       const used = new Set()
       const getVideo = (item, time) => {
         used.add(item.id)
-        return syncVideo(item, time, player.playing, p.fps)
+        return syncVideo(item, time, player.playing, p.fps, () => (dirty.current = true))
       }
       const span = drawFrame(ctx, { project: p, spans: sp, t, store: st, width: w, height: h, three: th, getVideo, badge: true })
       for (const id of active.current) if (!used.has(id)) st.get(id)?.el?.pause?.()

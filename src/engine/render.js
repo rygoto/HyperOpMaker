@@ -3,7 +3,7 @@
  *   下地 … 差し替え(動画 / 画像) > 3D レイアウト > 仮表示(カット番号)
  *   その上に 2D レイヤー(画像・動画・ペイント)を、リストの順に奥から重ねる
  */
-import { cutName, layerPose, spanAt } from './project.js'
+import { cutName, layerMediaTime, layerPose, spanAt } from './project.js'
 
 export function fmtTime(t, fps) {
   const s = Math.max(0, t)
@@ -116,7 +116,12 @@ export function drawFrame(ctx, opts) {
   const k = W / p.width
   for (const layer of cut.layers) {
     if (!layer.visible || layer.id === hideLayer) continue
-    const src = source(store, layer.assetId, local + (layer.offset ?? 0), getVideo)
+    let mediaT = local + (layer.offset ?? 0)
+    if (layer.type === 'video') {
+      mediaT = layerMediaTime(layer, local, store.get(layer.assetId)?.duration ?? 0)
+      if (mediaT == null) continue // まだ出る前 / 終わって消えた
+    }
+    const src = source(store, layer.assetId, mediaT, getVideo)
     if (!src) continue
     const pose = layerPose(layer, local)
     if (pose.opacity <= 0) continue
