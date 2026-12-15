@@ -295,7 +295,7 @@ export default function App() {
     ref.height = Math.round((ref.width / project.width) * project.height)
     drawFrame(ref.getContext('2d'), {
       project, spans, t: player.time(), store, width: ref.width, height: ref.height, three,
-      getVideo: (item) => item.el, hideLayer: layerId,
+      getVideo: (item) => item.el, hideLayer: layerId, transitions: false,
     })
     setPaint({ cutId: cid, layerId, reference: ref, initial: l ? store.get(l.assetId)?.el ?? null : null, title: `${cutName(spans.find((s) => s.cut.id === cid))} ${l?.name ?? '新しいペイント'}` })
   }

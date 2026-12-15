@@ -18,7 +18,7 @@ import {
   canEncodeVideo,
 } from 'mediabunny'
 import { drawFrame } from './render.js'
-import { layerMediaTime, spanAt } from './project.js'
+import { layerMediaTime, spanAt, transitionAt } from './project.js'
 
 const even = (n) => Math.max(2, Math.round(n / 2) * 2)
 
@@ -40,10 +40,7 @@ function videoTimes(project, spans, store, total, fps, from) {
     const dur = item.duration || 0
     map.get(id)[i] = Math.min(Math.max(0, time), Math.max(0, dur - 0.01)) + 0.002
   }
-  for (let i = 0; i < total; i++) {
-    const t = from + i / fps
-    const span = spanAt(spans, t)
-    if (!span) continue
+  const needCut = (span, i, t) => {
     const local = t - span.start
     const c = span.cut
     if (c.replace?.assetId) need(c.replace.assetId, i, (c.replace.offset ?? 0) + local)
@@ -52,6 +49,15 @@ function videoTimes(project, spans, store, total, fps, from) {
       const mt = layerMediaTime(l, local, store.get(l.assetId)?.duration ?? 0)
       if (mt != null) need(l.assetId, i, mt)
     }
+  }
+  for (let i = 0; i < total; i++) {
+    const t = from + i / fps
+    const span = spanAt(spans, t)
+    if (!span) continue
+    // オーバーラップ中は前のカットの動画も要る(同じ素材を両方で使うときは今のカットが勝つ)
+    const under = transitionAt(spans, t)?.under?.span
+    if (under) needCut(under, i, t)
+    needCut(span, i, t)
   }
   return map
 }

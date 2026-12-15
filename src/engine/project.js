@@ -41,6 +41,7 @@ export function newCut(start, index = 0) {
     replace: null, // { assetId, offset } … 動画 / 画像で丸ごと差し替え(音は使わない)
     three: null, // 3D レイアウト(three.js)
     layers: [],
+    transition: null, // { type, duration } … 前のカットからこのカットへの入り方(null = ふつうのカット)
   }
 }
 
@@ -175,6 +176,72 @@ export function updateLayer(p, cutId, layerId, patch) {
   return updateCut(p, cutId, (c) => ({
     layers: c.layers.map((l) => (l.id === layerId ? { ...l, ...(typeof patch === 'function' ? patch(l) : patch) } : l)),
   }))
+}
+
+/* ---------------- 画面転換(トランジション) ---------------- */
+
+/**
+ * カットの頭(前のカットとの境目)に付ける転換。
+ *   white / black … 境目でいちばん白く(黒く)なる。前のカットが溶けて、次のカットが浮かぶ(長さは境目の前後に半分ずつ)
+ *   flash        … 境目でパッと白くなって、次のカットが白から戻る(長さは境目から後ろ)
+ *   dissolve     … 前のカットの上に次のカットがじわっと重なる(長さは境目から後ろ)
+ * 先頭のカットに付けると、曲の頭のフェードインになる
+ */
+export const TRANSITION_NAMES = { white: '白フェード', black: '暗転(黒フェード)', flash: '白フラッシュ', dissolve: 'オーバーラップ' }
+export const TRANSITION_DEFAULT_DURATION = { white: 0.5, black: 0.67, flash: 0.33, dissolve: 0.5 }
+const CENTERED = { white: true, black: true }
+
+/** 境目の前後に使ってよい長さに収めた転換の長さ */
+function transitionLen(spans, i) {
+  const s = spans[i]
+  const tr = s?.cut.transition
+  if (!tr || !TRANSITION_NAMES[tr.type]) return 0
+  const d = Math.max(0, tr.duration ?? TRANSITION_DEFAULT_DURATION[tr.type])
+  const own = s.end - s.start
+  if (CENTERED[tr.type]) {
+    const prev = i > 0 ? spans[i - 1].end - spans[i - 1].start : Infinity
+    return Math.min(d, own * 2, prev * 2)
+  }
+  return Math.min(d, own)
+}
+
+/**
+ * 時刻 t の転換の状態。
+ *   overlay … { color, alpha } 画面の上に塗る色
+ *   under   … { span, alpha } dissolve のとき、下に描く前のカットと、上の(今の)カットの不透明度
+ * 何も無ければ null
+ */
+export function transitionAt(spans, t) {
+  const span = spanAt(spans, t)
+  if (!span) return null
+  const i = span.index
+  const out = {}
+  // このカットの入り
+  const tr = span.cut.transition
+  const d = transitionLen(spans, i)
+  if (tr && d > 0) {
+    const local = t - span.start
+    if (CENTERED[tr.type]) {
+      const h = d / 2
+      if (local < h) out.overlay = { color: tr.type === 'white' ? '#fff' : '#000', alpha: 1 - ease('inout', local / h) }
+    } else if (local < d) {
+      const k = local / d
+      if (tr.type === 'flash') out.overlay = { color: '#fff', alpha: 1 - ease('out', k) }
+      else if (tr.type === 'dissolve' && i > 0) out.under = { span: spans[i - 1], alpha: ease('inout', k) }
+    }
+  }
+  // 次のカットの入り(白 / 黒フェードは境目の前から始まる)
+  const next = spans[i + 1]
+  const ntr = next?.cut.transition
+  if (ntr && CENTERED[ntr.type]) {
+    const h = transitionLen(spans, i + 1) / 2
+    const left = next.start - t
+    if (h > 0 && left < h) {
+      const a = ease('inout', 1 - left / h)
+      if (!out.overlay || a > out.overlay.alpha) out.overlay = { color: ntr.type === 'white' ? '#fff' : '#000', alpha: a }
+    }
+  }
+  return out.overlay || out.under ? out : null
 }
 
 /* ---------------- 拍(BPM)グリッド ---------------- */

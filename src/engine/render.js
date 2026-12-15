@@ -3,7 +3,7 @@
  *   下地 … 差し替え(動画 / 画像) > 3D レイアウト > 仮表示(カット番号)
  *   その上に 2D レイヤー(画像・動画・ペイント)を、リストの順に奥から重ねる
  */
-import { cutName, layerMediaTime, layerPose, spanAt } from './project.js'
+import { cutName, layerMediaTime, layerPose, spanAt, transitionAt } from './project.js'
 
 export function fmtTime(t, fps) {
   const s = Math.max(0, t)
@@ -66,30 +66,20 @@ function source(store, assetId, time, getVideo) {
   return null
 }
 
-/**
- * opts:
- *   project, spans, t, store
- *   width, height   … 描く大きさ(プロジェクト解像度でなくてよい。座標は比で合わせる)
- *   three           … ThreeRenderer(無ければ 3D は描かない)
- *   getVideo(item, time) → 描ける要素
- *   placeholder     … 何も無いカットにカット番号を出す
- *   badge           … 左上にカット番号を小さく出す(プレビュー用)
- *   hideLayer       … 描かないレイヤー id(ペイント中のレイヤーなど)
- */
-export function drawFrame(ctx, opts) {
-  const { project: p, spans, t, store, width: W, height: H, three, getVideo, placeholder = true, badge = false, hideLayer = null } = opts
-  ctx.save()
-  ctx.setTransform(1, 0, 0, 1, 0, 0)
-  ctx.globalAlpha = 1
-  ctx.globalCompositeOperation = 'source-over'
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, W, H)
+let scratchCanvas = null
+/** オーバーラップ用の作業 canvas(使い回す) */
+function scratch(W, H) {
+  const w = Math.max(1, Math.round(W))
+  const h = Math.max(1, Math.round(H))
+  if (!scratchCanvas) scratchCanvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : document.createElement('canvas')
+  if (scratchCanvas.width !== w) scratchCanvas.width = w
+  if (scratchCanvas.height !== h) scratchCanvas.height = h
+  return scratchCanvas
+}
 
-  const span = spanAt(spans, t)
-  if (!span) {
-    ctx.restore()
-    return null
-  }
+/** 1つのカットの中身(下地 + レイヤー)を、曲の時刻 t で描く。t はカットの外(オーバーラップ中の前のカット)でもよい */
+function drawCut(ctx, span, t, opts) {
+  const { project: p, store, width: W, height: H, three, getVideo, placeholder = true, hideLayer = null } = opts
   const cut = span.cut
   const local = t - span.start
 
@@ -137,6 +127,58 @@ export function drawFrame(ctx, opts) {
     ctx.drawImage(src.el, -w / 2, -h / 2, w, h)
     ctx.restore()
   }
+}
+
+/**
+ * opts:
+ *   project, spans, t, store
+ *   width, height   … 描く大きさ(プロジェクト解像度でなくてよい。座標は比で合わせる)
+ *   three           … ThreeRenderer(無ければ 3D は描かない)
+ *   getVideo(item, time) → 描ける要素
+ *   placeholder     … 何も無いカットにカット番号を出す
+ *   badge           … 左上にカット番号を小さく出す(プレビュー用)
+ *   hideLayer       … 描かないレイヤー id(ペイント中のレイヤーなど)
+ *   transitions     … false なら画面転換を描かない(ペイントの下絵など)
+ */
+export function drawFrame(ctx, opts) {
+  const { spans, t, width: W, height: H, badge = false, transitions = true } = opts
+  ctx.save()
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.globalAlpha = 1
+  ctx.globalCompositeOperation = 'source-over'
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, W, H)
+
+  const span = spanAt(spans, t)
+  if (!span) {
+    ctx.restore()
+    return null
+  }
+  const tr = transitions ? transitionAt(spans, t) : null
+  if (tr?.under) {
+    // オーバーラップ: 前のカットを描いて、その上に今のカットを別の板に描いて重ねる
+    drawCut(ctx, tr.under.span, t, opts)
+    const off = scratch(W, H)
+    const octx = off.getContext('2d')
+    octx.setTransform(1, 0, 0, 1, 0, 0)
+    octx.globalAlpha = 1
+    octx.globalCompositeOperation = 'source-over'
+    octx.fillStyle = '#000'
+    octx.fillRect(0, 0, W, H)
+    drawCut(octx, span, t, opts)
+    ctx.globalAlpha = tr.under.alpha
+    ctx.drawImage(off, 0, 0, W, H)
+    ctx.globalAlpha = 1
+  } else {
+    drawCut(ctx, span, t, opts)
+  }
+  if (tr?.overlay && tr.overlay.alpha > 0) {
+    ctx.globalAlpha = Math.min(1, tr.overlay.alpha)
+    ctx.fillStyle = tr.overlay.color
+    ctx.fillRect(0, 0, W, H)
+    ctx.globalAlpha = 1
+  }
+  const cut = span.cut
 
   if (badge) {
     const s = Math.max(11, Math.round(H * 0.035))

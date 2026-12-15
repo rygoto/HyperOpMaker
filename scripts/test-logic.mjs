@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {
   newProject, addCutAt, cutSpans, spanAt, removeCut, moveCutStart, newLayer, layerPose, layerMediaTime, setPose, addKey, removeKey,
-  snapTime, cameraPose, newThree, parseProject, pruneAssets,
+  snapTime, cameraPose, newThree, parseProject, pruneAssets, transitionAt, updateCut,
 } from '../src/engine/project.js'
 import { writeZip, readZip } from '../src/engine/zip.js'
 
@@ -104,6 +104,40 @@ await test('カメラの補間', () => {
   const m = cameraPose(t, 1)
   assert.deepEqual(m.pos, [0, 0, 5])
   assert.equal(m.fov, 30)
+})
+
+await test('画面転換: 白フェードは境目でいちばん白く、前後に半分ずつかかる', () => {
+  let p = newProject()
+  p = addCutAt(p, 4).project
+  const id = p.cuts[1].id
+  p = updateCut(p, id, { transition: { type: 'white', duration: 1 } })
+  const s = cutSpans(p, 10)
+  assert.equal(transitionAt(s, 3), null, '半分(0.5秒)より前は何もない')
+  assert.equal(transitionAt(s, 4).overlay.color, '#fff')
+  assert.equal(transitionAt(s, 4).overlay.alpha, 1)
+  assert.ok(transitionAt(s, 3.75).overlay.alpha > 0 && transitionAt(s, 3.75).overlay.alpha < 1)
+  assert.ok(transitionAt(s, 4.25).overlay.alpha > 0 && transitionAt(s, 4.25).overlay.alpha < 1)
+  assert.equal(transitionAt(s, 4.6), null)
+})
+
+await test('画面転換: オーバーラップは境目から前のカットを下に敷く / 短いカットでは長さを詰める', () => {
+  let p = newProject()
+  p = addCutAt(p, 4).project
+  p = addCutAt(p, 4.5).project
+  p = updateCut(p, p.cuts[1].id, { transition: { type: 'dissolve', duration: 2 } })
+  p = updateCut(p, p.cuts[2].id, { transition: { type: 'black', duration: 2 } })
+  const s = cutSpans(p, 10)
+  const tr = transitionAt(s, 4.1)
+  assert.equal(tr.under.span.number, 1)
+  assert.ok(tr.under.alpha > 0 && tr.under.alpha < 1)
+  // C03 の暗転は C02(0.5秒)に合わせて前後 0.5秒ずつ → 4.0 から暗くなり始める
+  assert.equal(transitionAt(s, 4.5).overlay.alpha, 1)
+  assert.equal(transitionAt(s, 5.1), null)
+  // 先頭のカットの暗転は曲の頭のフェードイン
+  p = updateCut(p, p.cuts[0].id, { transition: { type: 'black', duration: 1 } })
+  const s2 = cutSpans(p, 10)
+  assert.equal(transitionAt(s2, 0).overlay.alpha, 1)
+  assert.equal(transitionAt(s2, 0.5), null, "0.5秒でフェードイン終わり")
 })
 
 await test('プロジェクトの読み直しと未使用素材の掃除', () => {

@@ -1,4 +1,4 @@
-import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, cutName, layerPose } from '../engine/project.js'
+import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, TRANSITION_DEFAULT_DURATION, TRANSITION_NAMES, cutName, layerPose } from '../engine/project.js'
 import { fmtTime } from '../engine/render.js'
 import { VISUAL_ACCEPT } from '../engine/assets.js'
 import { useRef } from 'react'
@@ -73,6 +73,8 @@ export default function Inspector({ project, span, local, assets, selectedLayerI
         </div>
       </section>
 
+      <TransitionPanel project={project} span={span} actions={a} />
+
       <section>
         <h4>下地</h4>
         <p className="muted small-text">いちばん奥に敷く絵。差し替えがあれば差し替え、無ければ 3D、どちらも無ければカット番号の仮表示になります。</p>
@@ -144,6 +146,49 @@ export default function Inspector({ project, span, local, assets, selectedLayerI
 
       {layer && <LayerPanel project={project} layer={layer} local={local} len={len} asset={assets[layer.assetId]} actions={a} />}
     </div>
+  )
+}
+
+const TRANSITION_HINT = {
+  white: '境目でいちばん白くなります。長さは境目の前後に半分ずつ。',
+  black: '境目で真っ暗になります。長さは境目の前後に半分ずつ。',
+  flash: '境目でパッと白くなり、このカットが白から戻ってきます。',
+  dissolve: '境目から、前のカットの上にこのカットがじわっと重なります。',
+}
+
+/** 前のカットからこのカットへの画面転換 */
+function TransitionPanel({ project, span, actions: a }) {
+  const tr = span.cut.transition
+  const first = span.index === 0
+  const fps = project.fps
+  const setType = (type) => {
+    if (!type) return a.updateCut({ transition: null })
+    // 種類を変えたら、その種類のふつうの長さにする(長さを変えていたらそのまま)
+    const keep = tr && tr.duration !== TRANSITION_DEFAULT_DURATION[tr.type]
+    a.updateCut({ transition: { type, duration: keep ? tr.duration : TRANSITION_DEFAULT_DURATION[type] } })
+  }
+  const setLen = (v) => a.updateCut({ transition: { ...tr, duration: Math.max(1 / fps, Math.round(v * fps) / fps) } }, 'tr-len-' + span.cut.id)
+  return (
+    <section>
+      <h4>{first ? '曲の頭の出し方' : '前のカットからのつなぎ'}</h4>
+      <div className="row wrap">
+        <button className={`small ${!tr ? 'primary' : ''}`} onClick={() => setType(null)}>カット(そのまま)</button>
+        {Object.entries(TRANSITION_NAMES)
+          .filter(([v]) => !(first && v === 'dissolve'))
+          .map(([v, n]) => (
+            <button key={v} className={`small ${tr?.type === v ? 'primary' : ''}`} onClick={() => setType(v)}>{n}</button>
+          ))}
+      </div>
+      {tr && (
+        <>
+          <label>
+            長さ <Num value={r3(tr.duration)} step={1 / fps} min={1 / fps} onChange={setLen} /> 秒
+            <span className="muted"> ({Math.round(tr.duration * fps)}コマ)</span>
+          </label>
+          <p className="muted small-text">{TRANSITION_HINT[tr.type]}{first && (tr.type === 'white' || tr.type === 'black') ? '(先頭のカットなので、後ろ半分だけ使います)' : ''}</p>
+        </>
+      )}
+    </section>
   )
 }
 

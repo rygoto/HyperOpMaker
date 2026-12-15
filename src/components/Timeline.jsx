@@ -201,6 +201,33 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
       ctx.fillText(`${c.label || ''} ${icons}`.trim(), x0 + 8, RULER + 35)
       ctx.restore()
     }
+    // 画面転換(カットの帯の下に、かかっている範囲を細く出す)
+    for (const s of sp) {
+      const tr = s.cut.transition
+      if (!tr) continue
+      const d = tr.duration ?? 0.5
+      const centered = tr.type === 'white' || tr.type === 'black'
+      const a = X(centered ? s.start - d / 2 : s.start)
+      const b = X(centered ? s.start + d / 2 : s.start + d)
+      if (b < 0 || a > w) continue
+      const y = RULER + CUTS - 6
+      const g = ctx.createLinearGradient(a, 0, b, 0)
+      if (tr.type === 'dissolve') {
+        g.addColorStop(0, s.index > 0 ? sp[s.index - 1].cut.color : '#000')
+        g.addColorStop(1, s.cut.color)
+      } else {
+        const col = tr.type === 'black' ? '#000' : '#fff'
+        const clear = tr.type === 'black' ? 'rgba(0,0,0,0)' : 'rgba(255,255,255,0)'
+        g.addColorStop(0, tr.type === 'flash' ? col : clear)
+        if (centered) g.addColorStop(0.5, col)
+        g.addColorStop(1, clear)
+      }
+      ctx.fillStyle = g
+      ctx.fillRect(a, y, Math.max(2, b - a), 5)
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)'
+      ctx.lineWidth = 1
+      ctx.strokeRect(a + 0.5, y + 0.5, Math.max(2, b - a) - 1, 4)
+    }
     // 尺の終わりより後ろ
     if (endX < w) {
       ctx.fillStyle = 'rgba(0,0,0,0.45)'
