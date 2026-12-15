@@ -10,6 +10,7 @@ import {
   BufferTarget,
   CanvasSink,
   CanvasSource,
+  EncodedPacketSink,
   Input,
   Mp4OutputFormat,
   Output,
@@ -73,9 +74,15 @@ async function openReader(file, times) {
     }
     // alpha: 透過動画(VP9 アルファの WebM など)を重ねたとき、黒い背景にならないように
     const sink = new CanvasSink(track, { poolSize: 0, alpha: true })
-    // 最初のコマの時刻が 0 より後ろの動画(エンコーダによってよくある)だと、頭のコマが取れずに抜けるので寄せる
+    // 頭は「最初のキーフレームの表示時刻」に寄せる。
+    // - 最初のコマの時刻が 0 より後ろの動画(エンコーダによってよくある)だと、頭のコマが取れずに抜ける
+    // - 切り出した動画などには、キーフレームより表示時刻が前なのに、その前の(もう無い)コマを参照する
+    //   先行コマ(open GOP の B フレーム)が入っていることがある。これを取るとノイズの絵になる
+    //   (ブラウザの <video> は隠すので、プレビューでは見えない)
     const first = (await track.getFirstTimestamp().catch(() => 0)) || 0
-    const gen = sink.canvasesAtTimestamps(times.filter((t) => t != null).map((t) => Math.max(t, first)))
+    const key = await new EncodedPacketSink(track).getFirstKeyPacket({ metadataOnly: true }).catch(() => null)
+    const head = Math.max(first, key?.timestamp ?? first)
+    const gen = sink.canvasesAtTimestamps(times.filter((t) => t != null).map((t) => Math.max(t, head)))
     let last = null
     return {
       async at(i) {

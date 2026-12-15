@@ -24,6 +24,37 @@ function syncVideo(item, time, playing, fps, onSeeked) {
   return v
 }
 
+const PREROLL = 1 // 秒。これだけ前から、次に出る動画を頭の位置で待たせる
+
+/**
+ * 再生中、もうすぐ出る動画(次のカットの差し替え・動画レイヤー、このカットで途中から出る動画レイヤー)を
+ * 前もって出る位置へシークしておく。しないと、出た瞬間は前に止めた位置のコマが一瞬映る
+ */
+function preroll(spans, span, t, store, used, fps) {
+  const ready = (assetId, time) => {
+    if (!assetId || used.has(assetId)) return // 今使っている動画は動かさない
+    const item = store.get(assetId)
+    if (item?.kind !== 'video') return
+    const v = item.el
+    const target = Math.min(Math.max(0, time), Math.max(0, (item.duration || v.duration || 0) - 0.05))
+    if (!v.paused) v.pause()
+    if (!v.seeking && Math.abs(v.currentTime - target) > 0.5 / fps) v.currentTime = target
+  }
+  const layersOf = (s, local) => {
+    for (const l of s.cut.layers) {
+      if (!l.visible || l.type !== 'video') continue
+      const at = l.start ?? 0
+      if (at >= local - 1e-6 && at - local <= PREROLL) ready(l.assetId, l.offset ?? 0)
+    }
+  }
+  layersOf(span, t - span.start)
+  const next = spans[span.index + 1]
+  if (next && next.start - t <= PREROLL) {
+    if (next.cut.replace?.assetId) ready(next.cut.replace.assetId, next.cut.replace.offset ?? 0)
+    layersOf(next, 0)
+  }
+}
+
 /**
  * プレビュー。選んだレイヤーはドラッグで移動、2本指(ピンチ / ひねり)・ホイールで拡大縮小と回転。
  * 動かすとき、キーのあるレイヤーは再生位置にキーを打つ(自動キー)
@@ -90,6 +121,7 @@ export default function Stage({ project, spans, player, store, three, storeVersi
       const span = drawFrame(ctx, { project: p, spans: sp, t, store: st, width: w, height: h, three: th, getVideo, badge: true })
       for (const id of active.current) if (!used.has(id)) st.get(id)?.el?.pause?.()
       active.current = used
+      if (player.playing && span) preroll(sp, span, t, st, used, p.fps)
 
       // 選んでいるレイヤーの枠
       const layer = span?.cut.layers.find((l) => l.id === sel)
