@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { beatLength, snapTime, spanAt } from '../engine/project.js'
+import { beatLength, effectRange, snapTime, spanAt } from '../engine/project.js'
 import { fmtTime } from '../engine/render.js'
 import { useLatest } from '../hooks.js'
 
@@ -13,6 +13,26 @@ function videoRange(project, layer, ls) {
   return { a, media: Math.min(media, b), b }
 }
 
+/** エフェクトレイヤーがかかる範囲(曲の頭からの秒)。edge: 長さを変えるためにつかむ側の端 */
+function effectSpan(layer, ls) {
+  if (!layer || !ls || layer.type !== 'effect') return null
+  const r = effectRange(layer, ls.end - ls.start)
+  const a = ls.start + r.a
+  const b = ls.start + r.b
+  return { a, b, edge: layer.anchor === 'tail' ? a : b }
+}
+
+/** 色の帯(濃い所ほど色が強い) */
+function effectGradient(ctx, layer, x0, x1) {
+  const g = ctx.createLinearGradient(x0, 0, x1, 0)
+  const col = layer.color || '#ffffff'
+  const clear = col + '00'
+  const strong = layer.dir === 'in' ? [clear, col] : layer.dir === 'hold' ? [col, col] : [col, clear]
+  g.addColorStop(0, strong[0])
+  g.addColorStop(1, strong[1])
+  return g
+}
+
 const RULER = 22
 const CUTS = 46
 const KEYS = 24
@@ -24,12 +44,12 @@ const BAR = 16
  * 目盛り・波形をタップ / ドラッグで再生位置、カットの境目をドラッグでカットの頭を動かす。
  * 2本指 / ホイールで左右に送る、ピンチ / Ctrl+ホイールで拡大縮小、下の全体バーでも送れる
  */
-export default function Timeline({ project, spans, duration, player, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onMoveLayerStart, onSeal, onSelectCut }) {
+export default function Timeline({ project, spans, duration, player, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onMoveLayerStart, onEffectLength, onSeal, onSelectCut }) {
   const wrapRef = useRef(null)
   const canvasRef = useRef(null)
   const view = useRef({ left: 0, pps: 40, w: 0, h: 0 })
   const dirty = useRef(true)
-  const props = useLatest({ project, spans, duration, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onMoveLayerStart, onSeal, onSelectCut })
+  const props = useLatest({ project, spans, duration, peaks, layerSpan, layer, snap, onSeek, onMoveCut, onMoveKey, onMoveLayerStart, onEffectLength, onSeal, onSelectCut })
 
   useEffect(() => {
     dirty.current = true
@@ -201,32 +221,31 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
       ctx.fillText(`${c.label || ''} ${icons}`.trim(), x0 + 8, RULER + 35)
       ctx.restore()
     }
-    // 画面転換(カットの帯の下に、かかっている範囲を細く出す)
-    for (const s of sp) {
-      const tr = s.cut.transition
-      if (!tr) continue
-      const d = tr.duration ?? 0.5
-      const centered = tr.type === 'white' || tr.type === 'black'
-      const a = X(centered ? s.start - d / 2 : s.start)
-      const b = X(centered ? s.start + d / 2 : s.start + d)
-      if (b < 0 || a > w) continue
+    // オーバーラップとエフェクト(カットの帯の下に、かかっている範囲を細く出す)
+    const strip = (a, b, fill) => {
+      if (b < 0 || a > w) return
       const y = RULER + CUTS - 6
-      const g = ctx.createLinearGradient(a, 0, b, 0)
-      if (tr.type === 'dissolve') {
-        g.addColorStop(0, s.index > 0 ? sp[s.index - 1].cut.color : '#000')
-        g.addColorStop(1, s.cut.color)
-      } else {
-        const col = tr.type === 'black' ? '#000' : '#fff'
-        const clear = tr.type === 'black' ? 'rgba(0,0,0,0)' : 'rgba(255,255,255,0)'
-        g.addColorStop(0, tr.type === 'flash' ? col : clear)
-        if (centered) g.addColorStop(0.5, col)
-        g.addColorStop(1, clear)
-      }
-      ctx.fillStyle = g
+      ctx.fillStyle = fill
       ctx.fillRect(a, y, Math.max(2, b - a), 5)
-      ctx.strokeStyle = 'rgba(255,255,255,0.5)'
+      ctx.strokeStyle = 'rgba(128,128,128,0.8)'
       ctx.lineWidth = 1
       ctx.strokeRect(a + 0.5, y + 0.5, Math.max(2, b - a) - 1, 4)
+    }
+    for (const s of sp) {
+      const tr = s.cut.transition
+      if (tr?.type === 'dissolve' && s.index > 0) {
+        const a = X(s.start)
+        const b = X(Math.min(s.end, s.start + (tr.duration ?? 0.5)))
+        const g = ctx.createLinearGradient(a, 0, b, 0)
+        g.addColorStop(0, sp[s.index - 1].cut.color)
+        g.addColorStop(1, s.cut.color)
+        strip(a, b, g)
+      }
+      for (const l of s.cut.layers) {
+        if (l.type !== 'effect' || !l.visible) continue
+        const r = effectSpan(l, s)
+        strip(X(r.a), X(r.b), effectGradient(ctx, l, X(r.a), X(r.b)))
+      }
     }
     // 尺の終わりより後ろ
     if (endX < w) {
@@ -240,6 +259,18 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
     if (ly && ls) {
       ctx.fillStyle = 'rgba(79,179,217,0.12)'
       ctx.fillRect(X(ls.start), RULER + CUTS, X(ls.end) - X(ls.start), KEYS)
+      const er = effectSpan(ly, ls)
+      if (er) {
+        // エフェクトのかかる範囲。カットの中側の端(黄色)をドラッグで長さを変える
+        const y0 = RULER + CUTS + 4
+        ctx.fillStyle = effectGradient(ctx, ly, X(er.a), X(er.b))
+        ctx.fillRect(X(er.a), y0, X(er.b) - X(er.a), KEYS - 8)
+        ctx.strokeStyle = 'rgba(160,160,170,0.9)'
+        ctx.lineWidth = 1
+        ctx.strokeRect(X(er.a) + 0.5, y0 + 0.5, X(er.b) - X(er.a) - 1, KEYS - 9)
+        ctx.fillStyle = '#ffd25e'
+        ctx.fillRect(X(er.edge) - 2, RULER + CUTS, 4, KEYS)
+      }
       const vr = videoRange(p, ly, ls)
       if (vr) {
         // 動画が出ている範囲(濃い所が素材の再生中、薄い所は終わったあと)
@@ -364,6 +395,12 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
         drag.current = { type: 'key', id: k.id, key: `key-${Date.now()}`, moved: false, t: P.layerSpan.start + k.t }
         return
       }
+      // エフェクトの端(長さを変える)
+      const er = effectSpan(P.layer, P.layerSpan)
+      if (er && Math.abs((er.edge - v.left) * v.pps - x) < grab) {
+        drag.current = { type: 'fxlen', key: `fxlen-${Date.now()}`, moved: false, t: er.edge }
+        return
+      }
       // 動画レイヤーの帯(出す時刻をずらす)
       const vr = videoRange(P.project, P.layer, P.layerSpan)
       const tx = timeAt(x)
@@ -411,6 +448,12 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
       if (P.snap && !e.altKey) at = snapTime(P.project, at)
       d.moved = true
       P.onMoveLayerStart(at - P.layerSpan.start, d.key)
+    } else if (d.type === 'fxlen') {
+      let t = timeAt(x)
+      if (P.snap && !e.altKey) t = snapTime(P.project, t)
+      const ls = P.layerSpan
+      d.moved = true
+      P.onEffectLength(P.layer.anchor === 'tail' ? ls.end - t : t - ls.start, d.key)
     } else if (d.type === 'key') {
       let t = timeAt(x)
       if (P.snap && !e.altKey) t = snapTime(P.project, t, { beats: false })
@@ -423,8 +466,9 @@ export default function Timeline({ project, spans, duration, player, peaks, laye
     pointers.current.delete(e.pointerId)
     const d = drag.current
     if (pointers.current.size === 0) {
-      if (d?.type === 'cut' || ((d?.type === 'key' || d?.type === 'lstart') && d.moved)) props.current.onSeal()
-      if ((d?.type === 'key' || d?.type === 'lstart') && !d.moved) props.current.onSeek(Math.max(0, d.t))
+      const held = d?.type === 'key' || d?.type === 'lstart' || d?.type === 'fxlen'
+      if (d?.type === 'cut' || (held && d.moved)) props.current.onSeal()
+      if (held && !d.moved) props.current.onSeek(Math.max(0, d.t))
       drag.current = null
     }
   }

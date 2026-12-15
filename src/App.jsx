@@ -8,7 +8,7 @@ import { AssetStore, AUDIO_ACCEPT, kindOf } from './engine/assets.js'
 import { Player } from './engine/player.js'
 import { ThreeRenderer } from './engine/threeScene.js'
 import {
-  addCutAt, addKey, cutName, cutSpans, layerPose, moveCutStart, newLayer, newProject, newThree, parseProject,
+  addCutAt, addKey, cutName, cutSpans, layerPose, moveCutStart, newEffectLayer, newLayer, newProject, newThree, parseProject,
   projectDuration, removeCut, removeKey, setPose, snapTime, spanAt, updateCut, updateLayer, usedAssetIds,
 } from './engine/project.js'
 import { drawFrame, fmtTime } from './engine/render.js'
@@ -198,6 +198,13 @@ export default function App() {
       } finally {
         setBusy(null)
       }
+    },
+    addEffect: (preset) => {
+      const l = newEffectLayer(preset)
+      l.duration = Math.min(l.duration, Math.max(1 / project.fps, span.end - span.start))
+      setProject((p) => updateCut(p, cutId, (c) => ({ layers: [...c.layers, l] })))
+      setSelectedLayerId(l.id)
+      hist.seal()
     },
     selectLayer: (id) => setSelectedLayerId(id),
     updateLayer: (id, patch, key) => setProject((p) => updateLayer(p, cutId, id, patch), key),
@@ -673,6 +680,10 @@ export default function App() {
           setProject((p) => updateLayer(p, span.cut.id, selLayer.id, (l) => ({ keys: l.keys.map((k) => (k.id === keyId ? { ...k, t: Math.max(0, Math.min(len, lt)) } : k)).sort((a, b) => a.t - b.t) })), key)
         }}
         onMoveLayerStart={(start, key) => setProject((p) => updateLayer(p, span.cut.id, selLayer.id, { start: Math.round(start * p.fps) / p.fps }), key)}
+        onEffectLength={(len, key) => {
+          const cutLen = span.end - span.start
+          setProject((p) => updateLayer(p, span.cut.id, selLayer.id, { duration: Math.max(1 / p.fps, Math.min(cutLen, Math.round(len * p.fps) / p.fps)) }), key)
+        }}
         onSeal={hist.seal}
       />
 

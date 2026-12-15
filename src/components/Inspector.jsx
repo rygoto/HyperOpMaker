@@ -1,4 +1,4 @@
-import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, TRANSITION_DEFAULT_DURATION, TRANSITION_NAMES, cutName, layerPose } from '../engine/project.js'
+import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, EFFECT_ANCHOR_NAMES, EFFECT_DIR_NAMES, EFFECT_PRESETS, TRANSITION_DEFAULT_DURATION, cutName, effectRange, layerPose } from '../engine/project.js'
 import { fmtTime } from '../engine/render.js'
 import { VISUAL_ACCEPT } from '../engine/assets.js'
 import { useRef } from 'react'
@@ -129,12 +129,22 @@ export default function Inspector({ project, span, local, assets, selectedLayerI
         <div className="row">
           <button onClick={a.addPaint}>🖌 ペイントを足す</button>
           <FileButton accept={VISUAL_ACCEPT} onFile={a.addLayerFile}>＋ 画像 / 動画</FileButton>
+          <select className="add-effect" value="" onChange={(e) => e.target.value && a.addEffect(e.target.value)} title="白飛び・暗転などを、カットの頭か尻にレイヤーとして足す">
+            <option value="">✨ エフェクトを足す</option>
+            <optgroup label="カット頭">
+              {['whiteHead', 'flashHead', 'blackHead'].map((k) => <option key={k} value={k}>{EFFECT_PRESETS[k].name}</option>)}
+            </optgroup>
+            <optgroup label="カット尻">
+              {['whiteTail', 'blackTail'].map((k) => <option key={k} value={k}>{EFFECT_PRESETS[k].name}</option>)}
+            </optgroup>
+          </select>
         </div>
         <ul className="list layers">
           {cut.layers.map((l, i) => (
             <li key={l.id} className={l.id === selectedLayerId ? 'on' : ''} onClick={() => a.selectLayer(l.id)}>
               <button className="icon" onClick={(e) => { e.stopPropagation(); a.updateLayer(l.id, { visible: !l.visible }) }}>{l.visible ? '👁' : '—'}</button>
-              <span className="grow ellipsis">{l.type === 'paint' ? '🖌' : l.type === 'video' ? '🎞' : '🖼'} {l.name}</span>
+              <span className="grow ellipsis">{l.type === 'paint' ? '🖌' : l.type === 'video' ? '🎞' : l.type === 'effect' ? '✨' : '🖼'} {l.name}</span>
+              {l.type === 'effect' && <span className="muted small-text">{EFFECT_ANCHOR_NAMES[l.anchor]} {(l.duration ?? 0).toFixed(2)}s</span>}
               {l.keys.length > 0 && <span className="muted">◆{l.keys.length}</span>}
               <button className="icon" disabled={i === 0} onClick={(e) => { e.stopPropagation(); a.moveLayer(l.id, -1) }}>▲</button>
               <button className="icon" disabled={i === cut.layers.length - 1} onClick={(e) => { e.stopPropagation(); a.moveLayer(l.id, 1) }}>▼</button>
@@ -149,46 +159,84 @@ export default function Inspector({ project, span, local, assets, selectedLayerI
   )
 }
 
-const TRANSITION_HINT = {
-  white: '境目でいちばん白くなります。長さは境目の前後に半分ずつ。',
-  black: '境目で真っ暗になります。長さは境目の前後に半分ずつ。',
-  flash: '境目でパッと白くなり、このカットが白から戻ってきます。',
-  dissolve: '境目から、前のカットの上にこのカットがじわっと重なります。',
-}
-
-/** 前のカットからこのカットへの画面転換 */
+/** 前のカットからのオーバーラップ(境目をまたいで2つのカットを混ぜる)。白飛び・暗転はエフェクトレイヤーで */
 function TransitionPanel({ project, span, actions: a }) {
-  const tr = span.cut.transition
-  const first = span.index === 0
+  if (span.index === 0) return null
+  const tr = span.cut.transition?.type === 'dissolve' ? span.cut.transition : null
   const fps = project.fps
-  const setType = (type) => {
-    if (!type) return a.updateCut({ transition: null })
-    // 種類を変えたら、その種類のふつうの長さにする(長さを変えていたらそのまま)
-    const keep = tr && tr.duration !== TRANSITION_DEFAULT_DURATION[tr.type]
-    a.updateCut({ transition: { type, duration: keep ? tr.duration : TRANSITION_DEFAULT_DURATION[type] } })
-  }
   const setLen = (v) => a.updateCut({ transition: { ...tr, duration: Math.max(1 / fps, Math.round(v * fps) / fps) } }, 'tr-len-' + span.cut.id)
   return (
     <section>
-      <h4>{first ? '曲の頭の出し方' : '前のカットからのつなぎ'}</h4>
+      <h4>前のカットからのつなぎ</h4>
       <div className="row wrap">
-        <button className={`small ${!tr ? 'primary' : ''}`} onClick={() => setType(null)}>カット(そのまま)</button>
-        {Object.entries(TRANSITION_NAMES)
-          .filter(([v]) => !(first && v === 'dissolve'))
-          .map(([v, n]) => (
-            <button key={v} className={`small ${tr?.type === v ? 'primary' : ''}`} onClick={() => setType(v)}>{n}</button>
-          ))}
+        <button className={`small ${!tr ? 'primary' : ''}`} onClick={() => a.updateCut({ transition: null })}>カット(そのまま)</button>
+        <button className={`small ${tr ? 'primary' : ''}`} onClick={() => a.updateCut({ transition: { type: 'dissolve', duration: tr?.duration ?? TRANSITION_DEFAULT_DURATION.dissolve } })}>オーバーラップ</button>
       </div>
       {tr && (
-        <>
-          <label>
-            長さ <Num value={r3(tr.duration)} step={1 / fps} min={1 / fps} onChange={setLen} /> 秒
-            <span className="muted"> ({Math.round(tr.duration * fps)}コマ)</span>
-          </label>
-          <p className="muted small-text">{TRANSITION_HINT[tr.type]}{first && (tr.type === 'white' || tr.type === 'black') ? '(先頭のカットなので、後ろ半分だけ使います)' : ''}</p>
-        </>
+        <label>
+          長さ <Num value={r3(tr.duration)} step={1 / fps} min={1 / fps} onChange={setLen} /> 秒
+          <span className="muted"> ({Math.round(tr.duration * fps)}コマ)</span>
+        </label>
       )}
+      <p className="muted small-text">白飛び・暗転・フラッシュは、下の「レイヤー」の ✨ から、カットの頭か尻にエフェクトとして足します。</p>
     </section>
+  )
+}
+
+/** エフェクトレイヤー(白飛び・暗転など)の設定 */
+function EffectPanel({ project, layer, local, len, actions: a }) {
+  const fps = project.fps
+  const q = (v) => Math.max(1 / fps, Math.min(len, Math.round(v * fps) / fps))
+  const set = (patch, key) => a.updateLayer(layer.id, patch, key)
+  const dur = Math.min(len, layer.duration ?? 0)
+  const { a: from, b: to } = effectRange(layer, len)
+  return (
+    <>
+      <h5>エフェクト</h5>
+      <div className="row wrap">
+        <span className="muted small-text">置く所</span>
+        {Object.entries(EFFECT_ANCHOR_NAMES).map(([v, n]) => (
+          <button key={v} className={`small ${layer.anchor === v ? 'primary' : ''}`}
+            onClick={() => set({ anchor: v, dir: layer.dir === 'hold' ? 'hold' : v === 'head' ? 'out' : 'in' })}>{n}</button>
+        ))}
+      </div>
+      <label>
+        長さ <Num value={r3(dur)} step={1 / fps} min={1 / fps} max={len} onChange={(v) => set({ duration: q(v) }, 'fx-len-' + layer.id)} /> 秒
+        <span className="muted"> ({Math.round(dur * fps)}コマ / カット {len.toFixed(2)}秒)</span>
+      </label>
+      <input type="range" min={1 / fps} max={Math.max(1 / fps, len)} step={1 / fps} value={dur} onChange={(e) => set({ duration: q(+e.target.value) }, 'fx-len-' + layer.id)} />
+      <div className="row wrap">
+        <button className="small" onClick={() => set({ duration: q(layer.anchor === 'tail' ? len - local : local) })} title="再生ヘッドの位置まで伸ばす / 縮める">再生位置まで</button>
+        <button className="small" onClick={() => set({ duration: q(len) })}>カット全体</button>
+        {[4, 6, 8, 12].map((f) => <button key={f} className="small" onClick={() => set({ duration: q(f / fps) })}>{f}コマ</button>)}
+      </div>
+      <div className="row wrap">
+        <span className="muted small-text">変わり方</span>
+        {Object.entries(EFFECT_DIR_NAMES).map(([v, n]) => (
+          <button key={v} className={`small ${(layer.dir ?? 'out') === v ? 'primary' : ''}`} onClick={() => set({ dir: v })}>{n}</button>
+        ))}
+      </div>
+      <label>
+        カーブ
+        <select value={layer.curve ?? 'inout'} onChange={(e) => set({ curve: e.target.value })}>
+          {Object.entries(EASE_NAMES).filter(([v]) => v !== 'hold').map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+        </select>
+      </label>
+      <div className="row wrap">
+        <span className="muted small-text">色</span>
+        <button className={`swatch ${layer.color === '#ffffff' ? 'on' : ''}`} style={{ background: '#fff' }} onClick={() => set({ color: '#ffffff' })} />
+        <button className={`swatch ${layer.color === '#000000' ? 'on' : ''}`} style={{ background: '#000' }} onClick={() => set({ color: '#000000' })} />
+        <input type="color" value={layer.color ?? '#ffffff'} onChange={(e) => set({ color: e.target.value }, 'fx-col-' + layer.id)} />
+      </div>
+      <label>
+        濃さ <input type="range" min="0" max="1" step="0.01" value={layer.strength ?? 1} onChange={(e) => set({ strength: +e.target.value }, 'fx-str-' + layer.id)} />
+        <span className="num">{Math.round((layer.strength ?? 1) * 100)}%</span>
+      </label>
+      <p className="muted small-text">
+        カットの頭から {from.toFixed(2)}〜{to.toFixed(2)}秒 にかかります。{layer.anchor === 'tail' ? 'カットの尺を変えても尻にくっついたままです。' : ''}
+        タイムラインの帯の端をドラッグしても長さを変えられます。リストでこれより下(手前)のレイヤーは、白飛びの上に残ります。
+      </p>
+    </>
   )
 }
 
@@ -217,6 +265,7 @@ function LayerPanel({ project, layer, local, len, asset, actions: a }) {
       </label>
 
       {layer.type === 'video' && <VideoTiming project={project} layer={layer} local={local} len={len} asset={asset} actions={a} />}
+      {layer.type === 'effect' ? <EffectPanel project={project} layer={layer} local={local} len={len} actions={a} /> : <>
 
       <h5>位置・動き {keyHere ? <span className="key-badge">◆ キーの上</span> : layer.keys.length ? <span className="muted">(キーの間)</span> : <span className="muted">(動かない)</span>}</h5>
       <div className="pose-grid">
@@ -259,6 +308,7 @@ function LayerPanel({ project, layer, local, len, asset, actions: a }) {
         ))}
         {keys.length === 0 && <li className="muted">キーが無いレイヤーは止まったまま。キーを2つ以上打つと間を動きます(カット {len.toFixed(3)}秒)</li>}
       </ul>
+      </>}
     </section>
   )
 }

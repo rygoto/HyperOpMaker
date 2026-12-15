@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {
   newProject, addCutAt, cutSpans, spanAt, removeCut, moveCutStart, newLayer, layerPose, layerMediaTime, setPose, addKey, removeKey,
-  snapTime, cameraPose, newThree, parseProject, pruneAssets, transitionAt, updateCut,
+  snapTime, cameraPose, newThree, parseProject, pruneAssets, transitionAt, newEffectLayer, effectAlpha, effectRange, updateCut,
 } from '../src/engine/project.js'
 import { writeZip, readZip } from '../src/engine/zip.js'
 
@@ -106,18 +106,34 @@ await test('カメラの補間', () => {
   assert.equal(m.fov, 30)
 })
 
-await test('画面転換: 白フェードは境目でいちばん白く、前後に半分ずつかかる', () => {
+await test('エフェクト: カット頭は色から明け、カット尻は色に飛ぶ。尻のものはカットの尺が変わっても尻にくっつく', () => {
+  const head = { ...newEffectLayer('whiteHead'), duration: 1, curve: 'linear' }
+  assert.equal(effectAlpha(head, 0, 4), 1)
+  assert.equal(effectAlpha(head, 0.5, 4), 0.5)
+  assert.equal(effectAlpha(head, 1, 4), 0)
+  assert.equal(effectAlpha(head, 3, 4), 0)
+  const tail = { ...newEffectLayer('whiteTail'), duration: 1, curve: 'linear' }
+  assert.equal(effectAlpha(tail, 2.9, 4), 0)
+  assert.equal(effectAlpha(tail, 3.5, 4), 0.5)
+  assert.ok(effectAlpha(tail, 3.99, 4) > 0.98)
+  assert.equal(effectAlpha(tail, 5.5, 6), 0.5, '尺が 6秒になっても尻の 1秒にかかる')
+  assert.deepEqual(effectRange({ ...tail, duration: 9 }, 2), { a: 0, b: 2 }, '長さはカットの尺に収める')
+  assert.equal(effectAlpha({ ...head, strength: 0.5 }, 0, 4), 0.5)
+})
+
+await test('エフェクト: 古いファイルの白フェード / 白フラッシュはエフェクトレイヤーに直して読む', () => {
   let p = newProject()
   p = addCutAt(p, 4).project
-  const id = p.cuts[1].id
-  p = updateCut(p, id, { transition: { type: 'white', duration: 1 } })
-  const s = cutSpans(p, 10)
-  assert.equal(transitionAt(s, 3), null, '半分(0.5秒)より前は何もない')
-  assert.equal(transitionAt(s, 4).overlay.color, '#fff')
-  assert.equal(transitionAt(s, 4).overlay.alpha, 1)
-  assert.ok(transitionAt(s, 3.75).overlay.alpha > 0 && transitionAt(s, 3.75).overlay.alpha < 1)
-  assert.ok(transitionAt(s, 4.25).overlay.alpha > 0 && transitionAt(s, 4.25).overlay.alpha < 1)
-  assert.equal(transitionAt(s, 4.6), null)
+  p = addCutAt(p, 6).project
+  p = updateCut(p, p.cuts[1].id, { transition: { type: 'white', duration: 1 } })
+  p = updateCut(p, p.cuts[2].id, { transition: { type: 'flash', duration: 0.5 } })
+  const back = parseProject(JSON.stringify(p))
+  assert.equal(back.cuts[1].transition, null)
+  assert.equal(back.cuts[0].layers[0].anchor, 'tail')
+  assert.equal(back.cuts[0].layers[0].duration, 0.5)
+  assert.equal(back.cuts[1].layers[0].anchor, 'head')
+  assert.equal(back.cuts[2].layers[0].dir, 'out')
+  assert.equal(back.cuts[2].layers[0].duration, 0.5)
 })
 
 await test('画面転換: オーバーラップは境目から前のカットを下に敷く / 短いカットでは長さを詰める', () => {
@@ -125,19 +141,12 @@ await test('画面転換: オーバーラップは境目から前のカットを
   p = addCutAt(p, 4).project
   p = addCutAt(p, 4.5).project
   p = updateCut(p, p.cuts[1].id, { transition: { type: 'dissolve', duration: 2 } })
-  p = updateCut(p, p.cuts[2].id, { transition: { type: 'black', duration: 2 } })
   const s = cutSpans(p, 10)
   const tr = transitionAt(s, 4.1)
   assert.equal(tr.under.span.number, 1)
   assert.ok(tr.under.alpha > 0 && tr.under.alpha < 1)
-  // C03 の暗転は C02(0.5秒)に合わせて前後 0.5秒ずつ → 4.0 から暗くなり始める
-  assert.equal(transitionAt(s, 4.5).overlay.alpha, 1)
-  assert.equal(transitionAt(s, 5.1), null)
-  // 先頭のカットの暗転は曲の頭のフェードイン
-  p = updateCut(p, p.cuts[0].id, { transition: { type: 'black', duration: 1 } })
-  const s2 = cutSpans(p, 10)
-  assert.equal(transitionAt(s2, 0).overlay.alpha, 1)
-  assert.equal(transitionAt(s2, 0.5), null, "0.5秒でフェードイン終わり")
+  assert.equal(transitionAt(s, 4.6), null, 'C02 は 0.5秒なので、そこで終わる')
+  assert.equal(transitionAt(s, 1), null)
 })
 
 await test('プロジェクトの読み直しと未使用素材の掃除', () => {

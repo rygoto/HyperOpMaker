@@ -1,9 +1,9 @@
 /**
  * 1コマを canvas に描く(プレビューと書き出しで共通)。
  *   下地 … 差し替え(動画 / 画像) > 3D レイアウト > 仮表示(カット番号)
- *   その上に 2D レイヤー(画像・動画・ペイント)を、リストの順に奥から重ねる
+ *   その上に 2D レイヤー(画像・動画・ペイント・エフェクト)を、リストの順に奥から重ねる
  */
-import { cutName, layerMediaTime, layerPose, spanAt, transitionAt } from './project.js'
+import { cutName, effectAlpha, layerMediaTime, layerPose, spanAt, transitionAt } from './project.js'
 
 export function fmtTime(t, fps) {
   const s = Math.max(0, t)
@@ -79,7 +79,7 @@ function scratch(W, H) {
 
 /** 1つのカットの中身(下地 + レイヤー)を、曲の時刻 t で描く。t はカットの外(オーバーラップ中の前のカット)でもよい */
 function drawCut(ctx, span, t, opts) {
-  const { project: p, store, width: W, height: H, three, getVideo, placeholder = true, hideLayer = null } = opts
+  const { project: p, store, width: W, height: H, three, getVideo, placeholder = true, hideLayer = null, transitions = true } = opts
   const cut = span.cut
   const local = t - span.start
 
@@ -106,6 +106,18 @@ function drawCut(ctx, span, t, opts) {
   const k = W / p.width
   for (const layer of cut.layers) {
     if (!layer.visible || layer.id === hideLayer) continue
+    if (layer.type === 'effect') {
+      // 白飛び・暗転など: 画面全体を色で塗る(ペイントの下絵では描かない)
+      const alpha = transitions ? effectAlpha(layer, local, span.end - span.start) : 0
+      if (alpha <= 0) continue
+      ctx.save()
+      ctx.globalAlpha = Math.min(1, alpha)
+      ctx.globalCompositeOperation = layer.blend || 'source-over'
+      ctx.fillStyle = layer.color || '#fff'
+      ctx.fillRect(0, 0, W, H)
+      ctx.restore()
+      continue
+    }
     let mediaT = local + (layer.offset ?? 0)
     if (layer.type === 'video') {
       mediaT = layerMediaTime(layer, local, store.get(layer.assetId)?.duration ?? 0)
@@ -138,7 +150,7 @@ function drawCut(ctx, span, t, opts) {
  *   placeholder     … 何も無いカットにカット番号を出す
  *   badge           … 左上にカット番号を小さく出す(プレビュー用)
  *   hideLayer       … 描かないレイヤー id(ペイント中のレイヤーなど)
- *   transitions     … false なら画面転換を描かない(ペイントの下絵など)
+ *   transitions     … false ならオーバーラップとエフェクトレイヤーを描かない(ペイントの下絵など)
  */
 export function drawFrame(ctx, opts) {
   const { spans, t, width: W, height: H, badge = false, transitions = true } = opts
@@ -171,12 +183,6 @@ export function drawFrame(ctx, opts) {
     ctx.globalAlpha = 1
   } else {
     drawCut(ctx, span, t, opts)
-  }
-  if (tr?.overlay && tr.overlay.alpha > 0) {
-    ctx.globalAlpha = Math.min(1, tr.overlay.alpha)
-    ctx.fillStyle = tr.overlay.color
-    ctx.fillRect(0, 0, W, H)
-    ctx.globalAlpha = 1
   }
   const cut = span.cut
 

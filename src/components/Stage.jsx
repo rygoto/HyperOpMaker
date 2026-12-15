@@ -124,7 +124,7 @@ export default function Stage({ project, spans, player, store, three, storeVersi
       if (player.playing && span) preroll(sp, span, t, st, used, p.fps)
 
       // 選んでいるレイヤーの枠
-      const layer = span?.cut.layers.find((l) => l.id === sel)
+      const layer = span?.cut.layers.find((l) => l.id === sel && l.type !== 'effect')
       if (layer) {
         const pts = layerCorners(p, layer, t - span.start, w, st)
         ctx.save()
@@ -174,7 +174,7 @@ export default function Stage({ project, spans, player, store, three, storeVersi
     const layers = span.cut.layers
     for (let i = layers.length - 1; i >= 0; i--) {
       const l = layers[i]
-      if (!l.visible) continue
+      if (!l.visible || l.type === 'effect') continue
       if (pointInPoly(pt, layerCorners(p, l, local, size.current.w, st))) return l
     }
     return null
@@ -183,7 +183,7 @@ export default function Stage({ project, spans, player, store, three, storeVersi
   const startGesture = () => {
     const { span, local } = current()
     const layer = span?.cut.layers.find((l) => l.id === props.current.selectedLayerId)
-    if (!layer) {
+    if (!layer || layer.type === 'effect') {
       gesture.current = null
       return
     }

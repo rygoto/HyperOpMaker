@@ -41,12 +41,13 @@ export function newCut(start, index = 0) {
     replace: null, // { assetId, offset } … 動画 / 画像で丸ごと差し替え(音は使わない)
     three: null, // 3D レイアウト(three.js)
     layers: [],
-    transition: null, // { type, duration } … 前のカットからこのカットへの入り方(null = ふつうのカット)
+    transition: null, // { type: 'dissolve', duration } … 前のカットからのオーバーラップ(null = ふつうのカット)。白飛び・暗転はエフェクトレイヤーで
   }
 }
 
-/** 2D レイヤー。image / video / paint は素材(assetId)を持つ */
+/** 2D レイヤー。image / video / paint は素材(assetId)を持つ。effect は素材なしで画面全体に色を塗る */
 export function newLayer(type, { name, assetId = null, width = 0, height = 0 } = {}) {
+  if (type === 'effect') return newEffectLayer()
   return {
     id: uid('ly'),
     type, // 'image' | 'video' | 'paint'
@@ -64,6 +65,65 @@ export function newLayer(type, { name, assetId = null, width = 0, height = 0 } =
     offset: 0,
     after: 'hold',
   }
+}
+
+/* ---------------- エフェクトレイヤー(白飛び・暗転・フラッシュ) ---------------- */
+
+/**
+ * カットの中に置く、画面全体を色で塗るレイヤー。ほかのレイヤーと同じくリストの順に重なるので、
+ * 上にタイトルなどを置けば白飛びの上に文字が残る。
+ *   anchor   … 'head'(カットの頭から)/ 'tail'(カットの終わりまで。カットの尺を変えても尻にくっついたまま)
+ *   duration … かかる長さ(秒)
+ *   dir      … 'out' 色から明ける(濃い→透明)/ 'in' 色に飛ぶ(透明→濃い)/ 'hold' ずっと塗る
+ *   curve    … 変わり方(EASE_NAMES と同じ名前)
+ *   strength … いちばん濃いときの不透明度
+ */
+export function newEffectLayer(preset = 'whiteHead') {
+  const p = EFFECT_PRESETS[preset] ?? EFFECT_PRESETS.whiteHead
+  return {
+    id: uid('ly'),
+    type: 'effect',
+    name: p.name,
+    assetId: null,
+    width: 0,
+    height: 0,
+    visible: true,
+    blend: 'source-over',
+    base: { x: 0, y: 0, scale: 1, rot: 0, opacity: 1 },
+    keys: [],
+    color: p.color,
+    anchor: p.anchor,
+    duration: p.duration,
+    dir: p.dir,
+    curve: p.curve,
+    strength: 1,
+  }
+}
+
+export const EFFECT_PRESETS = {
+  whiteHead: { name: '白から明ける', color: '#ffffff', anchor: 'head', dir: 'out', duration: 0.5, curve: 'inout' },
+  whiteTail: { name: '白飛び', color: '#ffffff', anchor: 'tail', dir: 'in', duration: 0.5, curve: 'inout' },
+  flashHead: { name: 'フラッシュ', color: '#ffffff', anchor: 'head', dir: 'out', duration: 0.33, curve: 'out' },
+  blackHead: { name: '暗転明け', color: '#000000', anchor: 'head', dir: 'out', duration: 0.5, curve: 'inout' },
+  blackTail: { name: '暗転', color: '#000000', anchor: 'tail', dir: 'in', duration: 0.5, curve: 'inout' },
+}
+export const EFFECT_DIR_NAMES = { out: '色から明ける', in: '色に飛ぶ', hold: 'ずっと塗る' }
+export const EFFECT_ANCHOR_NAMES = { head: 'カット頭', tail: 'カット尻' }
+
+/** エフェクトがかかる範囲(カット頭からの秒)。len はカットの尺 */
+export function effectRange(layer, len) {
+  const d = Math.max(0, Math.min(len, layer.duration ?? 0))
+  return layer.anchor === 'tail' ? { a: Math.max(0, len - d), b: len } : { a: 0, b: d }
+}
+
+/** エフェクトの、カット頭から local 秒の時点の不透明度(0 なら描かない) */
+export function effectAlpha(layer, local, len) {
+  const { a, b } = effectRange(layer, len)
+  if (b <= a || local < a - 1e-9 || local >= b) return 0
+  const strength = Math.max(0, Math.min(1, layer.strength ?? 1))
+  if (layer.dir === 'hold') return strength
+  const k = ease(layer.curve ?? 'inout', (local - a) / (b - a))
+  return strength * (layer.dir === 'in' ? k : 1 - k)
 }
 
 export const AFTER_NAMES = { hold: '最後のコマで止める', hide: '消える', loop: 'くり返す' }
@@ -181,67 +241,35 @@ export function updateLayer(p, cutId, layerId, patch) {
 /* ---------------- 画面転換(トランジション) ---------------- */
 
 /**
- * カットの頭(前のカットとの境目)に付ける転換。
- *   white / black … 境目でいちばん白く(黒く)なる。前のカットが溶けて、次のカットが浮かぶ(長さは境目の前後に半分ずつ)
- *   flash        … 境目でパッと白くなって、次のカットが白から戻る(長さは境目から後ろ)
- *   dissolve     … 前のカットの上に次のカットがじわっと重なる(長さは境目から後ろ)
- * 先頭のカットに付けると、曲の頭のフェードインになる
+ * カットの頭(前のカットとの境目)に付ける転換。境目をまたいで2つのカットを混ぜるものだけ。
+ *   dissolve … 前のカットの上に次のカットがじわっと重なる(長さは境目から後ろ)
+ * 白飛び・暗転・フラッシュは、カットの中のエフェクトレイヤー(newEffectLayer)で付ける。
+ * white / black / flash は古いファイルの読み込み用(parseProject でエフェクトレイヤーに直す)
  */
-export const TRANSITION_NAMES = { white: '白フェード', black: '暗転(黒フェード)', flash: '白フラッシュ', dissolve: 'オーバーラップ' }
+export const TRANSITION_NAMES = { dissolve: 'オーバーラップ' }
+const OLD_TRANSITIONS = { white: true, black: true, flash: true }
 export const TRANSITION_DEFAULT_DURATION = { white: 0.5, black: 0.67, flash: 0.33, dissolve: 0.5 }
-const CENTERED = { white: true, black: true }
 
-/** 境目の前後に使ってよい長さに収めた転換の長さ */
+/** 転換の長さ(このカットの尺に収める) */
 function transitionLen(spans, i) {
   const s = spans[i]
   const tr = s?.cut.transition
-  if (!tr || !TRANSITION_NAMES[tr.type]) return 0
-  const d = Math.max(0, tr.duration ?? TRANSITION_DEFAULT_DURATION[tr.type])
-  const own = s.end - s.start
-  if (CENTERED[tr.type]) {
-    const prev = i > 0 ? spans[i - 1].end - spans[i - 1].start : Infinity
-    return Math.min(d, own * 2, prev * 2)
-  }
-  return Math.min(d, own)
+  if (!tr || !TRANSITION_NAMES[tr.type] || i === 0) return 0
+  return Math.min(Math.max(0, tr.duration ?? TRANSITION_DEFAULT_DURATION[tr.type]), s.end - s.start)
 }
 
 /**
  * 時刻 t の転換の状態。
- *   overlay … { color, alpha } 画面の上に塗る色
- *   under   … { span, alpha } dissolve のとき、下に描く前のカットと、上の(今の)カットの不透明度
+ *   under … { span, alpha } オーバーラップ中に下に描く前のカットと、上の(今の)カットの不透明度
  * 何も無ければ null
  */
 export function transitionAt(spans, t) {
   const span = spanAt(spans, t)
   if (!span) return null
-  const i = span.index
-  const out = {}
-  // このカットの入り
-  const tr = span.cut.transition
-  const d = transitionLen(spans, i)
-  if (tr && d > 0) {
-    const local = t - span.start
-    if (CENTERED[tr.type]) {
-      const h = d / 2
-      if (local < h) out.overlay = { color: tr.type === 'white' ? '#fff' : '#000', alpha: 1 - ease('inout', local / h) }
-    } else if (local < d) {
-      const k = local / d
-      if (tr.type === 'flash') out.overlay = { color: '#fff', alpha: 1 - ease('out', k) }
-      else if (tr.type === 'dissolve' && i > 0) out.under = { span: spans[i - 1], alpha: ease('inout', k) }
-    }
-  }
-  // 次のカットの入り(白 / 黒フェードは境目の前から始まる)
-  const next = spans[i + 1]
-  const ntr = next?.cut.transition
-  if (ntr && CENTERED[ntr.type]) {
-    const h = transitionLen(spans, i + 1) / 2
-    const left = next.start - t
-    if (h > 0 && left < h) {
-      const a = ease('inout', 1 - left / h)
-      if (!out.overlay || a > out.overlay.alpha) out.overlay = { color: ntr.type === 'white' ? '#fff' : '#000', alpha: a }
-    }
-  }
-  return out.overlay || out.under ? out : null
+  const d = transitionLen(spans, span.index)
+  const local = t - span.start
+  if (d > 0 && local < d) return { under: { span: spans[span.index - 1], alpha: ease('inout', local / d) } }
+  return null
 }
 
 /* ---------------- 拍(BPM)グリッド ---------------- */
@@ -456,9 +484,34 @@ export function parseProject(text) {
     p.cuts.map((c, i) => ({
       ...newCut(0, i),
       ...c,
-      layers: (c.layers ?? []).map((l) => ({ ...newLayer(l.type), ...l, base: { ...newLayer(l.type).base, ...l.base }, keys: l.keys ?? [] })),
+      layers: (c.layers ?? []).map((l) => ({ ...newLayer(l.type), ...l, id: l.id ?? uid('ly'), base: { ...newLayer(l.type).base, ...l.base }, keys: l.keys ?? [] })),
     })),
   )
+  p.cuts = migrateTransitions(p.cuts, p.fps)
   delete p.bundle
   return p
+}
+
+/**
+ * 古いファイルの白フェード / 暗転 / 白フラッシュ(カットの境目に付いていた転換)を、エフェクトレイヤーに直す。
+ *   白フェード / 暗転 … 前のカットの尻に「飛ぶ」、このカットの頭に「明ける」を半分ずつ
+ *   白フラッシュ     … このカットの頭に「フラッシュ」
+ */
+export function migrateTransitions(cuts, fps = 24) {
+  const out = cuts.map((c) => ({ ...c, layers: [...c.layers] }))
+  const q = (t) => Math.max(1 / fps, Math.round(t * fps) / fps)
+  out.forEach((c, i) => {
+    const tr = c.transition
+    if (!tr || !OLD_TRANSITIONS[tr.type]) return
+    c.transition = null
+    const d = Math.max(0, tr.duration ?? TRANSITION_DEFAULT_DURATION[tr.type])
+    if (tr.type === 'flash') {
+      c.layers.push({ ...newEffectLayer('flashHead'), duration: q(d) })
+      return
+    }
+    const black = tr.type === 'black'
+    c.layers.push({ ...newEffectLayer(black ? 'blackHead' : 'whiteHead'), duration: q(d / 2) })
+    if (i > 0) out[i - 1].layers.push({ ...newEffectLayer(black ? 'blackTail' : 'whiteTail'), duration: q(d / 2) })
+  })
+  return out
 }
