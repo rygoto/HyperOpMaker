@@ -538,10 +538,11 @@ export default function App() {
     }
   }
 
-  const downloadAllAssets = async () => {
+  // ids … まとめる素材、label … ZIP の名前に足す(カット番号など)
+  const downloadAssetsZip = async (ids, label = '') => {
     const taken = new Set()
     const entries = []
-    for (const id of usedAssetIds(project)) {
+    for (const id of ids) {
       const meta = project.assets[id]
       const item = store.get(id)
       if (!meta || !item) continue
@@ -562,7 +563,7 @@ export default function App() {
     try {
       setBusy({ label: '素材をまとめています…' })
       const blob = await writeZip(entries, { onProgress: (d, total) => setBusy({ label: '素材をまとめています…', done: d, total }) })
-      const r = await saveBlob(blob, `${fileBase}_素材.zip`)
+      const r = await saveBlob(blob, `${fileBase}${label ? '_' + label : ''}_素材.zip`)
       if (r.how !== 'cancelled') say(`ダウンロードしました: ${r.name}(${entries.length} 個)`)
     } catch (e) {
       say(`まとめられませんでした: ${e.message}`, 6000)
@@ -778,7 +779,7 @@ export default function App() {
       {settings && <Settings project={project} setProject={setProject} hasMusic={!!musicItem} onTap={tapTempo} onClose={() => setSettings(false)} />}
       {exportOpen && <ExportDialog onRun={runExport} onClose={() => setExportOpen(false)} />}
       {assetsOpen && (
-        <AssetsDialog project={project} spans={spans} store={store} onDownload={downloadAsset} onDownloadAll={downloadAllAssets} onClose={() => setAssetsOpen(false)} />
+        <AssetsDialog project={project} spans={spans} initialCutId={span?.cut.id ?? 'all'} store={store} onDownload={downloadAsset} onDownloadZip={downloadAssetsZip} onClose={() => setAssetsOpen(false)} />
       )}
 
       {restore && (
@@ -895,23 +896,40 @@ function fmtSize(bytes) {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
 }
 
-/** 使っている素材の一覧。1つずつ、またはまとめて ZIP で、元のファイルのまま取り出せる */
-function AssetsDialog({ project, spans, store, onDownload, onDownloadAll, onClose }) {
+/**
+ * 使っている素材の一覧。カットを選ぶと、そのカットで使っている素材だけになる。
+ * 1つずつ、またはまとめて ZIP で、元のファイルのまま取り出せる
+ */
+function AssetsDialog({ project, spans, initialCutId, store, onDownload, onDownloadZip, onClose }) {
+  const [cutId, setCutId] = useState(initialCutId)
   const usages = assetUsages(project, spans)
-  const ids = [...usedAssetIds(project)].filter((id) => project.assets[id])
+  const sel = spans.find((s) => s.cut.id === cutId) ?? null
+  const short = sel ? cutName(sel).split(' ')[0] : ''
+  // カットを選んでいるときは、そのカットの中で使っているものだけ(曲はカットのものではないので出さない)
+  const ids = [...(sel ? usedAssetIds({ music: null, cuts: [sel.cut] }) : usedAssetIds(project))].filter((id) => project.assets[id])
+  const whereOf = (id) => (usages.get(id) ?? []).filter((w) => !sel || w.startsWith(short + ' '))
   return (
     <div className="modal-back" onClick={onClose}>
       <div className="dialog" onClick={(e) => e.stopPropagation()}>
         <h3>素材</h3>
         <p className="muted small-text">読み込んだときのファイルを、そのままの形式・名前でダウンロードします。ペイントは PNG です。</p>
+        <div className="row">
+          <select value={sel ? cutId : 'all'} onChange={(e) => setCutId(e.target.value)}>
+            <option value="all">全体(曲も含む)</option>
+            {spans.map((s) => (
+              <option key={s.cut.id} value={s.cut.id}>{cutName(s)}</option>
+            ))}
+          </select>
+          <span className="muted">{ids.length} 個</span>
+        </div>
         {ids.length === 0 ? (
-          <p className="muted">まだ素材がありません</p>
+          <p className="muted">{sel ? 'このカットで使っている素材はありません' : 'まだ素材がありません'}</p>
         ) : (
           <ul className="asset-list">
             {ids.map((id) => {
               const meta = project.assets[id]
               const item = store.get(id)
-              const where = usages.get(id) ?? []
+              const where = whereOf(id)
               return (
                 <li key={id}>
                   <span className="asset-icon">{meta.paint ? '🖌' : KIND_ICON[meta.kind] ?? '・'}</span>
@@ -928,7 +946,7 @@ function AssetsDialog({ project, spans, store, onDownload, onDownloadAll, onClos
           </ul>
         )}
         <div className="row">
-          <button onClick={onDownloadAll} disabled={ids.length === 0}>まとめて ZIP でダウンロード</button>
+          <button onClick={() => onDownloadZip(ids, short)} disabled={ids.length === 0}>{sel ? `${short} の素材を ZIP で` : '全部を ZIP で'}ダウンロード</button>
           <span className="grow" />
           <button onClick={onClose}>閉じる</button>
         </div>
