@@ -458,6 +458,29 @@ export function usedAssetIds(p) {
   return ids
 }
 
+/**
+ * 素材ごとに、どこで使われているかの短い説明。素材の一覧に出す。
+ * spans は cutSpans の結果(カット番号を付けるため)。返すのは Map(id → ['曲', 'C03 差し替え', …])
+ */
+export function assetUsages(p, spans) {
+  const out = new Map()
+  const put = (id, label) => {
+    if (!id) return
+    if (!out.has(id)) out.set(id, [])
+    const list = out.get(id)
+    if (!list.includes(label)) list.push(label)
+  }
+  put(p.music?.assetId, '曲')
+  for (const s of spans) {
+    const c = s.cut
+    const name = cutName(s).split(' ')[0]
+    put(c.replace?.assetId, `${name} 差し替え`)
+    for (const l of c.layers) put(l.assetId, `${name} ${l.name}`)
+    for (const o of c.three?.objects ?? []) put(o.assetId, `${name} 3D ${o.name}`)
+  }
+  return out
+}
+
 /** 使われていない素材を表から落とす(保存の前に) */
 export function pruneAssets(p) {
   const used = usedAssetIds(p)

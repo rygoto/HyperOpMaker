@@ -218,3 +218,11 @@ label.inline { display: inline-flex; margin: 0; white-space: nowrap; }
   .vec input { min-height: 36px; }
   .inspector { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
 }
+
+/* 素材の一覧 */
+.asset-list { list-style: none; margin: 6px 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; max-height: 50vh; overflow-y: auto; }
+.asset-list li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.asset-list li:last-child { border-bottom: none; }
+.asset-icon { width: 1.4em; text-align: center; flex: none; }
+.asset-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.asset-text .small-text { margin: 0; }

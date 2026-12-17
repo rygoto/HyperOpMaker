@@ -9,13 +9,14 @@ import { Player } from './engine/player.js'
 import { ThreeRenderer } from './engine/threeScene.js'
 import {
   addCutAt, addKey, cutName, cutSpans, layerPose, moveCutStart, newEffectLayer, newLayer, newProject, newThree, parseProject,
-  projectDuration, removeCut, removeKey, setPose, snapTime, spanAt, updateCut, updateLayer, usedAssetIds,
+  projectDuration, removeCut, removeKey, setPose, snapTime, spanAt, updateCut, updateLayer, usedAssetIds, assetUsages,
 } from './engine/project.js'
+import { writeZip } from './engine/zip.js'
 import { drawFrame, fmtTime } from './engine/render.js'
 import { packProject, unpackProject, isBundleFile } from './engine/bundle.js'
 import { exportMp4, exportPng } from './engine/exportVideo.js'
 import { exportBlender } from './engine/blender.js'
-import { idbDelete, idbGet, idbPut, pickSaveTarget, writeSaveTarget, discardSaveTarget, canPickSaveFile, isIPadLike } from './engine/saveFile.js'
+import { idbDelete, idbGet, idbPut, saveBlob, pickSaveTarget, writeSaveTarget, discardSaveTarget, canPickSaveFile, isIPadLike } from './engine/saveFile.js'
 import { uid } from './engine/ids.js'
 import { useHistory, usePlayerTime, useStoreVersion } from './hooks.js'
 
@@ -53,6 +54,7 @@ export default function App() {
   const [toast, setToast] = useState(null)
   const [settings, setSettings] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
+  const [assetsOpen, setAssetsOpen] = useState(false)
   const [restore, setRestore] = useState(null)
   const [panel, setPanel] = useState(true)
 
@@ -519,6 +521,56 @@ export default function App() {
     }
   }
 
+  /* ---------------- 素材を取り出す ---------------- */
+  // 読み込んだときのファイルを、そのままの形式・名前でダウンロードする(動画は動画、曲は曲のまま)
+  const downloadAsset = async (id) => {
+    const meta = project.assets[id]
+    const item = store.get(id)
+    if (!meta || !item) {
+      say('この素材は見つかりませんでした')
+      return
+    }
+    try {
+      const r = await saveBlob(item.file, meta.name)
+      if (r.how !== 'cancelled') say(`ダウンロードしました: ${r.name}`)
+    } catch (e) {
+      say(`ダウンロードできませんでした: ${e.message}`, 6000)
+    }
+  }
+
+  const downloadAllAssets = async () => {
+    const taken = new Set()
+    const entries = []
+    for (const id of usedAssetIds(project)) {
+      const meta = project.assets[id]
+      const item = store.get(id)
+      if (!meta || !item) continue
+      // 同じ名前の素材は「名前 (2).png」にずらす
+      const clean = String(meta.name).replace(/[\\/:*?"<>|]/g, '_') || 'file'
+      const dot = clean.lastIndexOf('.')
+      const base = dot > 0 ? clean.slice(0, dot) : clean
+      const ext = dot > 0 ? clean.slice(dot) : ''
+      let name = clean
+      for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${base} (${i})${ext}`
+      taken.add(name.toLowerCase())
+      entries.push({ name, blob: item.file })
+    }
+    if (!entries.length) {
+      say('取り出せる素材がありません')
+      return
+    }
+    try {
+      setBusy({ label: '素材をまとめています…' })
+      const blob = await writeZip(entries, { onProgress: (d, total) => setBusy({ label: '素材をまとめています…', done: d, total }) })
+      const r = await saveBlob(blob, `${fileBase}_素材.zip`)
+      if (r.how !== 'cancelled') say(`ダウンロードしました: ${r.name}(${entries.length} 個)`)
+    } catch (e) {
+      say(`まとめられませんでした: ${e.message}`, 6000)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   /* ---------------- ドロップ ---------------- */
   const onDrop = async (e) => {
     e.preventDefault()
@@ -537,7 +589,7 @@ export default function App() {
   /* ---------------- キー操作 ---------------- */
   const keyRef = useRef(null)
   keyRef.current = (e) => {
-    if (paint || threeCut || settings || exportOpen) return
+    if (paint || threeCut || settings || exportOpen || assetsOpen) return
     const mod = e.ctrlKey || e.metaKey
     const k = e.key.toLowerCase()
     // 保存はどこにフォーカスがあっても効かせる(ブラウザの「ページを保存」に化けないように)
@@ -612,6 +664,7 @@ export default function App() {
         </label>
         <button onClick={saveProject} title="素材ごと1ファイル(.opm)に保存 Ctrl+S">💾 保存(.opm)</button>
         <button onClick={() => setExportOpen(true)}>📤 書き出し</button>
+        <button onClick={() => setAssetsOpen(true)} title="使っている曲・動画・画像・ペイントを、元のファイルのままダウンロード">📦 素材</button>
         <button onClick={() => setSettings(true)}>⚙ 設定</button>
         <span className="grow" />
         <button onClick={hist.undo} disabled={!hist.canUndo} title="元に戻す Ctrl+Z">↶</button>
@@ -724,6 +777,9 @@ export default function App() {
 
       {settings && <Settings project={project} setProject={setProject} hasMusic={!!musicItem} onTap={tapTempo} onClose={() => setSettings(false)} />}
       {exportOpen && <ExportDialog onRun={runExport} onClose={() => setExportOpen(false)} />}
+      {assetsOpen && (
+        <AssetsDialog project={project} spans={spans} store={store} onDownload={downloadAsset} onDownloadAll={downloadAllAssets} onClose={() => setAssetsOpen(false)} />
+      )}
 
       {restore && (
         <div className="modal-back">
@@ -827,6 +883,55 @@ function ExportDialog({ onRun, onClose }) {
         <p className="muted small-text">ZIP を展開して、Blender で build_op_scene.py を実行すると、曲・カット・2D レイヤー(キー付き)がビデオシーケンサーに、3D の配置とカメラがカットごとのシーンに組み上がります。</p>
         <div className="row"><button onClick={() => onRun('blender')}>Blender 用 ZIP を書き出す</button></div>
         <div className="row"><span className="grow" /><button onClick={onClose}>閉じる</button></div>
+      </div>
+    </div>
+  )
+}
+
+const KIND_ICON = { audio: '♪', video: '🎞', image: '🖼' }
+
+function fmtSize(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+/** 使っている素材の一覧。1つずつ、またはまとめて ZIP で、元のファイルのまま取り出せる */
+function AssetsDialog({ project, spans, store, onDownload, onDownloadAll, onClose }) {
+  const usages = assetUsages(project, spans)
+  const ids = [...usedAssetIds(project)].filter((id) => project.assets[id])
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+        <h3>素材</h3>
+        <p className="muted small-text">読み込んだときのファイルを、そのままの形式・名前でダウンロードします。ペイントは PNG です。</p>
+        {ids.length === 0 ? (
+          <p className="muted">まだ素材がありません</p>
+        ) : (
+          <ul className="asset-list">
+            {ids.map((id) => {
+              const meta = project.assets[id]
+              const item = store.get(id)
+              const where = usages.get(id) ?? []
+              return (
+                <li key={id}>
+                  <span className="asset-icon">{meta.paint ? '🖌' : KIND_ICON[meta.kind] ?? '・'}</span>
+                  <span className="asset-text">
+                    <span className="ellipsis" title={meta.name}>{meta.name}</span>
+                    <span className="muted small-text ellipsis" title={where.join(' / ')}>
+                      {item ? fmtSize(item.file.size) : '見つかりません'}{where.length ? ` ・ ${where.join(' / ')}` : ''}
+                    </span>
+                  </span>
+                  <button onClick={() => onDownload(id)} disabled={!item}>⬇</button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        <div className="row">
+          <button onClick={onDownloadAll} disabled={ids.length === 0}>まとめて ZIP でダウンロード</button>
+          <span className="grow" />
+          <button onClick={onClose}>閉じる</button>
+        </div>
       </div>
     </div>
   )
