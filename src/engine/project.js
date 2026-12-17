@@ -481,6 +481,33 @@ export function assetUsages(p, spans) {
   return out
 }
 
+/** 素材ごとに、使っているカットの番号(C03 など)。曲は '曲'。Map(id → ['C03', 'C05']) */
+export function assetCutTags(p, spans) {
+  const out = new Map()
+  const put = (id, tag) => {
+    if (!id) return
+    if (!out.has(id)) out.set(id, [])
+    if (!out.get(id).includes(tag)) out.get(id).push(tag)
+  }
+  put(p.music?.assetId, '曲')
+  for (const s of spans) {
+    const tag = cutName(s).split(' ')[0]
+    for (const id of usedAssetIds({ music: null, cuts: [s.cut] })) put(id, tag)
+  }
+  return out
+}
+
+/**
+ * ダウンロードするときの名前。どのカットのものか分かるよう、頭にカット番号を付ける。
+ * 'C03_夕焼け.mp4'、2つのカットで使っていれば 'C03-C05_夕焼け.mp4'、曲は '曲_テーマ.wav'
+ */
+export function assetDownloadName(name, tags = []) {
+  const clean = String(name ?? '').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '').trim() || 'file'
+  if (!tags.length) return clean
+  const head = tags.length > 3 ? `${tags[0]}ほか${tags.length - 1}` : tags.join('-')
+  return `${head}_${clean}`
+}
+
 /** 使われていない素材を表から落とす(保存の前に) */
 export function pruneAssets(p) {
   const used = usedAssetIds(p)

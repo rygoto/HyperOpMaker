@@ -9,7 +9,7 @@ import { Player } from './engine/player.js'
 import { ThreeRenderer } from './engine/threeScene.js'
 import {
   addCutAt, addKey, cutName, cutSpans, layerPose, moveCutStart, newEffectLayer, newLayer, newProject, newThree, parseProject,
-  projectDuration, removeCut, removeKey, setPose, snapTime, spanAt, updateCut, updateLayer, usedAssetIds, assetUsages,
+  projectDuration, removeCut, removeKey, setPose, snapTime, spanAt, updateCut, updateLayer, usedAssetIds, assetUsages, assetCutTags, assetDownloadName,
 } from './engine/project.js'
 import { writeZip } from './engine/zip.js'
 import { drawFrame, fmtTime } from './engine/render.js'
@@ -522,39 +522,48 @@ export default function App() {
   }
 
   /* ---------------- 素材を取り出す ---------------- */
-  // 読み込んだときのファイルを、そのままの形式・名前でダウンロードする(動画は動画、曲は曲のまま)
-  const downloadAsset = async (id) => {
+  // 読み込んだときのファイルを、そのままの形式でダウンロードする(動画は動画、曲は曲のまま)。
+  // 名前の頭にカット番号を付けて、どのカットの素材か分かるようにする
+  // tag … カットを選んで取り出すときのカット番号。無ければ使っているカット全部を付ける
+  const downloadAsset = async (id, tag = '') => {
     const meta = project.assets[id]
     const item = store.get(id)
     if (!meta || !item) {
       say('この素材は見つかりませんでした')
       return
     }
+    const tags = tag ? [tag] : assetCutTags(project, spans).get(id) ?? []
     try {
-      const r = await saveBlob(item.file, meta.name)
+      const r = await saveBlob(item.file, assetDownloadName(meta.name, tags))
       if (r.how !== 'cancelled') say(`ダウンロードしました: ${r.name}`)
     } catch (e) {
       say(`ダウンロードできませんでした: ${e.message}`, 6000)
     }
   }
 
-  // ids … まとめる素材、label … ZIP の名前に足す(カット番号など)
-  const downloadAssetsZip = async (ids, label = '') => {
+  // ids … まとめる素材、tag … カットを選んでいるときのカット番号。
+  // カットを選んでいなければ、カットごとのフォルダ(C01/、C02/、曲/)に分けて入れる。
+  // 2つのカットで使っている素材は、両方のフォルダに入る
+  const downloadAssetsZip = async (ids, tag = '') => {
+    const tagsOf = assetCutTags(project, spans)
     const taken = new Set()
     const entries = []
+    const push = (path, blob) => {
+      // 同じ名前があれば「名前 (2).png」にずらす
+      const dot = path.lastIndexOf('.')
+      const base = dot > path.lastIndexOf('/') + 1 ? path.slice(0, dot) : path
+      const ext = base === path ? '' : path.slice(dot)
+      let name = path
+      for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${base} (${i})${ext}`
+      taken.add(name.toLowerCase())
+      entries.push({ name, blob })
+    }
     for (const id of ids) {
       const meta = project.assets[id]
       const item = store.get(id)
       if (!meta || !item) continue
-      // 同じ名前の素材は「名前 (2).png」にずらす
-      const clean = String(meta.name).replace(/[\\/:*?"<>|]/g, '_') || 'file'
-      const dot = clean.lastIndexOf('.')
-      const base = dot > 0 ? clean.slice(0, dot) : clean
-      const ext = dot > 0 ? clean.slice(dot) : ''
-      let name = clean
-      for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${base} (${i})${ext}`
-      taken.add(name.toLowerCase())
-      entries.push({ name, blob: item.file })
+      if (tag) push(assetDownloadName(meta.name, [tag]), item.file)
+      else for (const t of tagsOf.get(id) ?? ['その他']) push(`${t}/${assetDownloadName(meta.name, [t])}`, item.file)
     }
     if (!entries.length) {
       say('取り出せる素材がありません')
@@ -563,7 +572,7 @@ export default function App() {
     try {
       setBusy({ label: '素材をまとめています…' })
       const blob = await writeZip(entries, { onProgress: (d, total) => setBusy({ label: '素材をまとめています…', done: d, total }) })
-      const r = await saveBlob(blob, `${fileBase}${label ? '_' + label : ''}_素材.zip`)
+      const r = await saveBlob(blob, `${fileBase}${tag ? '_' + tag : ''}_素材.zip`)
       if (r.how !== 'cancelled') say(`ダウンロードしました: ${r.name}(${entries.length} 個)`)
     } catch (e) {
       say(`まとめられませんでした: ${e.message}`, 6000)
@@ -903,6 +912,7 @@ function fmtSize(bytes) {
 function AssetsDialog({ project, spans, initialCutId, store, onDownload, onDownloadZip, onClose }) {
   const [cutId, setCutId] = useState(initialCutId)
   const usages = assetUsages(project, spans)
+  const tagsOf = assetCutTags(project, spans)
   const sel = spans.find((s) => s.cut.id === cutId) ?? null
   const short = sel ? cutName(sel).split(' ')[0] : ''
   // カットを選んでいるときは、そのカットの中で使っているものだけ(曲はカットのものではないので出さない)
@@ -912,7 +922,7 @@ function AssetsDialog({ project, spans, initialCutId, store, onDownload, onDownl
     <div className="modal-back" onClick={onClose}>
       <div className="dialog" onClick={(e) => e.stopPropagation()}>
         <h3>素材</h3>
-        <p className="muted small-text">読み込んだときのファイルを、そのままの形式・名前でダウンロードします。ペイントは PNG です。</p>
+        <p className="muted small-text">読み込んだときのファイルを、そのままの形式でダウンロードします。名前の頭に使っているカットの番号が付きます(曲は「曲_」)。全体の ZIP はカットごとのフォルダに分かれます。ペイントは PNG です。</p>
         <div className="row">
           <select value={sel ? cutId : 'all'} onChange={(e) => setCutId(e.target.value)}>
             <option value="all">全体(曲も含む)</option>
@@ -934,12 +944,12 @@ function AssetsDialog({ project, spans, initialCutId, store, onDownload, onDownl
                 <li key={id}>
                   <span className="asset-icon">{meta.paint ? '🖌' : KIND_ICON[meta.kind] ?? '・'}</span>
                   <span className="asset-text">
-                    <span className="ellipsis" title={meta.name}>{meta.name}</span>
+                    <span className="ellipsis" title={`元の名前: ${meta.name}`}>{assetDownloadName(meta.name, sel ? [short] : tagsOf.get(id) ?? [])}</span>
                     <span className="muted small-text ellipsis" title={where.join(' / ')}>
                       {item ? fmtSize(item.file.size) : '見つかりません'}{where.length ? ` ・ ${where.join(' / ')}` : ''}
                     </span>
                   </span>
-                  <button onClick={() => onDownload(id)} disabled={!item}>⬇</button>
+                  <button onClick={() => onDownload(id, short)} disabled={!item}>⬇</button>
                 </li>
               )
             })}
