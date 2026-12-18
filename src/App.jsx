@@ -9,7 +9,7 @@ import { Player } from './engine/player.js'
 import { ThreeRenderer } from './engine/threeScene.js'
 import {
   addCutAt, addKey, cutName, cutSpans, layerPose, moveCutStart, newEffectLayer, newLayer, newProject, newThree, parseProject,
-  projectDuration, removeCut, removeKey, setPose, snapTime, spanAt, updateCut, updateLayer, usedAssetIds, assetUsages, assetCutTags, assetDownloadName,
+  projectDuration, removeCut, removeKey, setPose, snapTime, spanAt, updateCut, updateLayer, usedAssetIds, layerRange, trimLayerStart, trimLayerEnd, assetUsages, assetCutTags, assetDownloadName,
 } from './engine/project.js'
 import { writeZip } from './engine/zip.js'
 import { drawFrame, fmtTime } from './engine/render.js'
@@ -256,30 +256,33 @@ export default function App() {
       hist.seal()
     },
     motionPreset: (id, kind) => {
-      const len = span.end - span.start
+      const cutLen = span.end - span.start
       setProject((p) =>
         updateLayer(p, cutId, id, (l) => {
+          // 出ている間(from〜to)に合わせて動かす
+          const { a: from, b: to } = layerRange(l, cutLen)
+          const len = Math.max(0, to - from)
           const cur = layerPose(l, local)
           const w = (l.type === 'paint' ? p.width : l.width) * cur.scale
           const h = (l.type === 'paint' ? p.height : l.height) * cur.scale
           const key = (t, pose, ease = 'inout') => ({ id: uid('k'), t, ease, ...cur, ...pose })
           const fd = Math.min(0.5, len / 2)
-          const keep = (from, to) => l.keys.filter((k) => k.t < from - 1e-6 || k.t > to + 1e-6)
+          const keep = (x, y) => l.keys.filter((k) => k.t < x - 1e-6 || k.t > y + 1e-6)
           switch (kind) {
             case 'slideL':
-              return { keys: [key(0, { x: -(p.width + w) / 2 }, 'out'), key(Math.min(len, 0.6), {})] }
+              return { keys: [key(from, { x: -(p.width + w) / 2 }, 'out'), key(from + Math.min(len, 0.6), {})] }
             case 'slideR':
-              return { keys: [key(0, { x: (p.width + w) / 2 }, 'out'), key(Math.min(len, 0.6), {})] }
+              return { keys: [key(from, { x: (p.width + w) / 2 }, 'out'), key(from + Math.min(len, 0.6), {})] }
             case 'zoomIn':
-              return { keys: [key(0, {}, 'linear'), key(len, { scale: cur.scale * 1.15 })] }
+              return { keys: [key(from, {}, 'linear'), key(to, { scale: cur.scale * 1.15 })] }
             case 'panUp': {
               const range = Math.max(p.height * 0.15, (h - p.height) / 2)
-              return { keys: [key(0, { y: range }, 'linear'), key(len, { y: -range })] }
+              return { keys: [key(from, { y: range }, 'linear'), key(to, { y: -range })] }
             }
             case 'fadeIn':
-              return { keys: [...keep(0, fd), key(0, { opacity: 0 }, 'linear'), key(fd, { opacity: cur.opacity || 1 })].sort((a, b) => a.t - b.t) }
+              return { keys: [...keep(from, from + fd), key(from, { opacity: 0 }, 'linear'), key(from + fd, { opacity: cur.opacity || 1 })].sort((a, b) => a.t - b.t) }
             case 'fadeOut':
-              return { keys: [...keep(len - fd, len), key(len - fd, { opacity: cur.opacity || 1 }, 'linear'), key(len, { opacity: 0 })].sort((a, b) => a.t - b.t) }
+              return { keys: [...keep(to - fd, to), key(to - fd, { opacity: cur.opacity || 1 }, 'linear'), key(to, { opacity: 0 })].sort((a, b) => a.t - b.t) }
             default:
               return {}
           }
@@ -742,7 +745,18 @@ export default function App() {
           const len = span.end - span.start
           setProject((p) => updateLayer(p, span.cut.id, selLayer.id, (l) => ({ keys: l.keys.map((k) => (k.id === keyId ? { ...k, t: Math.max(0, Math.min(len, lt)) } : k)).sort((a, b) => a.t - b.t) })), key)
         }}
-        onMoveLayerStart={(start, key) => setProject((p) => updateLayer(p, span.cut.id, selLayer.id, { start: Math.round(start * p.fps) / p.fps }), key)}
+        onMoveLayerStart={(start, key) => {
+          const cutLen = span.end - span.start
+          setProject((p) => updateLayer(p, span.cut.id, selLayer.id, (l) => {
+            const s = Math.round(start * p.fps) / p.fps
+            return { start: l.type === 'video' ? s : Math.max(0, Math.min(cutLen - 1 / p.fps, s)) }
+          }), key)
+        }}
+        onTrimLayer={(edge, lt, key) => {
+          const cutLen = span.end - span.start
+          const trim = edge === 'start' ? trimLayerStart : trimLayerEnd
+          setProject((p) => updateLayer(p, span.cut.id, selLayer.id, (l) => trim(l, lt, cutLen, p.fps)), key)
+        }}
         onEffectLength={(len, key) => {
           const cutLen = span.end - span.start
           setProject((p) => updateLayer(p, span.cut.id, selLayer.id, { duration: Math.max(1 / p.fps, Math.min(cutLen, Math.round(len * p.fps) / p.fps)) }), key)

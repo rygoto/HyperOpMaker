@@ -59,9 +59,11 @@ export function newLayer(type, { name, assetId = null, width = 0, height = 0 } =
     blend: 'source-over',
     base: { x: 0, y: 0, scale: 1, rot: 0, opacity: 1 },
     keys: [], // { id, t(カット頭からの秒), x, y, scale, rot, opacity, ease }
-    // 動画だけが使う: start … カットの頭から何秒で出すか(マイナスなら途中から)、
-    // offset … 素材の何秒目から使うか、after … 素材が終わったら 'hold'(最後のコマで止める) / 'hide' / 'loop'
+    // start … カットの頭から何秒で出すか(動画はマイナスなら途中から)
+    // showLen … 出してから何秒で消すか(null ならカットの終わりまで。カットの尺を変えてもついてくる)
+    // 動画だけが使う: offset … 素材の何秒目から使うか、after … 素材が終わったら 'hold'(最後のコマで止める) / 'hide' / 'loop'
     start: 0,
+    showLen: null,
     offset: 0,
     after: 'hold',
   }
@@ -128,13 +130,36 @@ export function effectAlpha(layer, local, len) {
 
 export const AFTER_NAMES = { hold: '最後のコマで止める', hide: '消える', loop: 'くり返す' }
 
+/** レイヤーを出す範囲(カット頭からの秒、カットの中に収めたもの)。len はカットの尺 */
+export function layerRange(layer, len) {
+  const start = layer.start ?? 0
+  return { a: Math.max(0, start), b: layer.showLen == null ? len : Math.min(len, start + layer.showLen) }
+}
+
+/** 出す時刻を変える(消す時刻はそのまま)。updateLayer に渡す差分を返す */
+export function trimLayerStart(layer, time, len, fps) {
+  const end = layer.showLen == null ? null : (layer.start ?? 0) + layer.showLen
+  let start = Math.min(Math.round(time * fps) / fps, (end ?? len) - 1 / fps)
+  if (layer.type !== 'video') start = Math.max(0, start)
+  return { start, showLen: end == null ? null : end - start }
+}
+
+/** 消す時刻を変える(出す時刻はそのまま)。カットの終わりまで伸ばすと「カットの終わりまで」になる */
+export function trimLayerEnd(layer, time, len, fps) {
+  const start = layer.start ?? 0
+  if (time >= len - 0.5 / fps) return { showLen: null }
+  const end = Math.max(Math.max(0, start) + 1 / fps, Math.round(time * fps) / fps)
+  return { showLen: end - start }
+}
+
 /**
- * 動画レイヤーが、カットの頭から local 秒の時点で素材の何秒目を出すか。
+ * レイヤーが、カットの頭から local 秒の時点で素材の何秒目を出すか(画像・ペイントは出ているかどうかだけに使う)。
  * まだ出る前、または終わって消えるときは null。duration は素材の長さ(秒、0 なら不明)
  */
 export function layerMediaTime(layer, local, duration = 0) {
   const t = local - (layer.start ?? 0)
   if (t < -1e-6) return null
+  if (layer.showLen != null && t >= layer.showLen - 1e-6) return null
   const inPoint = layer.offset ?? 0
   const len = duration > 0 ? duration - inPoint : 0
   if (len > 0 && t >= len) {

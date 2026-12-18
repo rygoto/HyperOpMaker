@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { drawFrame, layerCorners, pointInPoly } from '../engine/render.js'
-import { layerPose, spanAt } from '../engine/project.js'
+import { layerMediaTime, layerPose, spanAt } from '../engine/project.js'
 import { useLatest } from '../hooks.js'
 
 const MAX_PREVIEW_W = 1600
@@ -175,6 +175,7 @@ export default function Stage({ project, spans, player, store, three, storeVersi
     for (let i = layers.length - 1; i >= 0; i--) {
       const l = layers[i]
       if (!l.visible || l.type === 'effect') continue
+      if (layerMediaTime(l, local, st.get(l.assetId)?.duration ?? 0) == null) continue // 今は出ていない
       if (pointInPoly(pt, layerCorners(p, l, local, size.current.w, st))) return l
     }
     return null

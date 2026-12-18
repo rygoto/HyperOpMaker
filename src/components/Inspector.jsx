@@ -1,7 +1,7 @@
-import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, EFFECT_ANCHOR_NAMES, EFFECT_DIR_NAMES, EFFECT_PRESETS, TRANSITION_DEFAULT_DURATION, cutName, effectRange, layerPose } from '../engine/project.js'
+import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, EFFECT_ANCHOR_NAMES, EFFECT_DIR_NAMES, EFFECT_PRESETS, TRANSITION_DEFAULT_DURATION, cutName, effectRange, layerPose, layerRange, trimLayerEnd, trimLayerStart } from '../engine/project.js'
 import { fmtTime } from '../engine/render.js'
 import { VISUAL_ACCEPT } from '../engine/assets.js'
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 
 const BLENDS = { 'source-over': '通常', multiply: '乗算', screen: 'スクリーン', overlay: 'オーバーレイ', lighter: '加算', darken: '比較(暗)', lighten: '比較(明)' }
 const r1 = (v) => Math.round(v * 10) / 10
@@ -264,7 +264,7 @@ function LayerPanel({ project, layer, local, len, asset, actions: a }) {
         </select>
       </label>
 
-      {layer.type === 'video' && <VideoTiming project={project} layer={layer} local={local} len={len} asset={asset} actions={a} />}
+      {layer.type !== 'effect' && <LayerTiming key={layer.id} project={project} layer={layer} local={local} len={len} asset={asset} actions={a} />}
       {layer.type === 'effect' ? <EffectPanel project={project} layer={layer} local={local} len={len} actions={a} /> : <>
 
       <h5>位置・動き {keyHere ? <span className="key-badge">◆ キーの上</span> : layer.keys.length ? <span className="muted">(キーの間)</span> : <span className="muted">(動かない)</span>}</h5>
@@ -313,37 +313,68 @@ function LayerPanel({ project, layer, local, len, asset, actions: a }) {
   )
 }
 
-/** 動画レイヤーの出すタイミング(タイトルの透過動画などを、カットの途中から出す) */
-function VideoTiming({ project, layer, local, len, asset, actions: a }) {
+/** 秒の入力。コマに丸めた値で打ちかけの数字が書き換わらないように、打っている間は打ったままを見せる */
+function TimeNum({ value, onChange, step }) {
+  const [draft, setDraft] = useState(null)
+  return (
+    <input
+      type="number"
+      style={{ width: 64 }}
+      value={draft ?? r3(value)}
+      step={step}
+      onChange={(e) => {
+        setDraft(e.target.value)
+        if (e.target.value !== '') onChange(+e.target.value)
+      }}
+      onBlur={() => setDraft(null)}
+    />
+  )
+}
+
+/** レイヤーの表示時間(カットの中で、いつ出していつ消すか)。動画は素材の使う所も */
+function LayerTiming({ project, layer, local, len, asset, actions: a }) {
   const fps = project.fps
   const q = (v) => Math.round(v * fps) / fps
+  const isVideo = layer.type === 'video'
   const start = layer.start ?? 0
   const offset = layer.offset ?? 0
   const dur = asset?.duration ?? 0
   const playLen = Math.max(0, dur - offset)
-  const end = start + playLen
+  const { a: from, b: to } = layerRange(layer, len)
   const set = (patch, key) => a.updateLayer(layer.id, patch, key)
+  const setStart = (v, key) => set(trimLayerStart(layer, v, len, fps), key)
+  const setEnd = (v, key) => set(trimLayerEnd(layer, v, len, fps), key)
   return (
     <>
-      <h5>出すタイミング</h5>
+      <h5>表示時間 <span className="muted">{Math.max(0, to - from).toFixed(2)}秒 / カット {len.toFixed(2)}秒</span></h5>
       <div className="pose-grid">
-        <label>出す時刻 <Num value={r3(start)} step={1 / fps} onChange={(v) => set({ start: q(v) }, 'lstart')} /> 秒</label>
-        <label>素材の頭 <Num value={r3(offset)} step={1 / fps} min={0} onChange={(v) => set({ offset: q(Math.max(0, v)) }, 'loff')} /> 秒</label>
+        <label>出す <TimeNum value={start} step={1 / fps} onChange={(v) => setStart(v, 'lstart-' + layer.id)} /> 秒</label>
+        <label>消す <TimeNum value={to} step={1 / fps} onChange={(v) => setEnd(v, 'lend-' + layer.id)} /> 秒</label>
       </div>
       <div className="row wrap">
-        <button className="small primary" onClick={() => set({ start: q(local) })}>▼ 再生位置から出す</button>
-        <button className="small" onClick={() => set({ start: 0 })}>カットの頭から</button>
-        {dur > 0 && <button className="small" onClick={() => set({ start: q(len - playLen) })} title="素材の最後のコマがカットの終わりに来るように">カット終わりに合わせる</button>}
+        <button className="small primary" onClick={() => setStart(local)}>▼ 再生位置から出す</button>
+        <button className="small primary" onClick={() => setEnd(local)}>▼ 再生位置で消す</button>
+        <button className="small" onClick={() => set({ start: 0, showLen: null })}>カット全体</button>
       </div>
-      <label>
-        終わったら
-        <select value={layer.after ?? 'hold'} onChange={(e) => set({ after: e.target.value })}>
-          {Object.entries(AFTER_NAMES).map(([v, n]) => <option key={v} value={v}>{n}</option>)}
-        </select>
-      </label>
+      {isVideo && (
+        <>
+          <label>素材の頭 <TimeNum value={offset} step={1 / fps} onChange={(v) => set({ offset: q(Math.max(0, v)) }, 'loff')} /> 秒</label>
+          {dur > 0 && (
+            <div className="row wrap">
+              <button className="small" onClick={() => set({ start: q(len - playLen), showLen: null })} title="素材の最後のコマがカットの終わりに来るように">素材の終わりをカット終わりに合わせる</button>
+            </div>
+          )}
+          <label>
+            素材が終わったら
+            <select value={layer.after ?? 'hold'} onChange={(e) => set({ after: e.target.value })}>
+              {Object.entries(AFTER_NAMES).map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+            </select>
+          </label>
+        </>
+      )}
       <p className="muted small-text">
-        カットの頭から {start.toFixed(2)}秒 に出て、{dur > 0 ? `${end.toFixed(2)}秒 で素材が終わります` : '素材の長さは不明です'}(カット {len.toFixed(2)}秒)。
-        タイムラインの帯をドラッグしても動かせます(拍に吸着、Alt で吸着なし)。
+        {isVideo && (dur > 0 ? `素材は ${(start + playLen).toFixed(2)}秒 で終わります。` : '素材の長さは不明です。')}
+        タイムラインの帯の左右の端をドラッグすると出す / 消す時刻、真ん中をドラッグすると全体が動きます(拍に吸着、Alt で吸着なし)。
       </p>
     </>
   )

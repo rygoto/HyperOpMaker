@@ -118,11 +118,8 @@ function drawCut(ctx, span, t, opts) {
       ctx.restore()
       continue
     }
-    let mediaT = local + (layer.offset ?? 0)
-    if (layer.type === 'video') {
-      mediaT = layerMediaTime(layer, local, store.get(layer.assetId)?.duration ?? 0)
-      if (mediaT == null) continue // まだ出る前 / 終わって消えた
-    }
+    const mediaT = layerMediaTime(layer, local, store.get(layer.assetId)?.duration ?? 0)
+    if (mediaT == null) continue // まだ出る前 / 終わって消えた
     const src = source(store, layer.assetId, mediaT, getVideo)
     if (!src) continue
     const pose = layerPose(layer, local)

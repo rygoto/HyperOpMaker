@@ -264,19 +264,24 @@ def build_edit():
 
         for i, l in enumerate(cut['layers']):
             ch = 4 + i
+            # start_frames: カットの頭から何コマで出すか / show_frames: 出してから何コマで消すか(None はカットの終わりまで)
+            # offset_frames: 素材の何コマ目から使うか
+            sf = s + l.get('start_frames', 0)
+            a, b = max(s, sf), e
+            if l.get('show_frames') is not None:
+                b = min(e, sf + l['show_frames'])
             if l['kind'] == 'video':
-                # start_frames: カットの頭から何コマで出すか / offset_frames: 素材の何コマ目から使うか
-                sf = s + l.get('start_frames', 0)
-                a, b = max(s, sf), e
                 if l.get('after') == 'hide' and l.get('media_frames', 0) > 0:
-                    b = min(e, sf + l['media_frames'] - l.get('offset_frames', 0))
+                    b = min(b, sf + l['media_frames'] - l.get('offset_frames', 0))
                 if b <= a:
                     continue
                 st = strips.new_movie(tag + '_' + l['name'], path(l['path']), ch, sf - l.get('offset_frames', 0), fit_method='ORIGINAL')
                 set_range(st, a, b)
             else:
-                st = strips.new_image(tag + '_' + l['name'], path(l['path']), ch, s, fit_method='ORIGINAL')
-                set_range(st, s, e)
+                if b <= a:
+                    continue
+                st = strips.new_image(tag + '_' + l['name'], path(l['path']), ch, a, fit_method='ORIGINAL')
+                set_range(st, a, b)
             st.blend_type = BLEND.get(l.get('blend'), 'ALPHA_OVER')
             st.mute = not l['visible']
             many = len(l['keys']) > 1

@@ -1,7 +1,7 @@
 // 純粋なロジックの確認: node scripts/test-logic.mjs
 import assert from 'node:assert/strict'
 import {
-  newProject, addCutAt, cutSpans, spanAt, removeCut, moveCutStart, newLayer, layerPose, layerMediaTime, setPose, addKey, removeKey,
+  newProject, addCutAt, cutSpans, spanAt, removeCut, moveCutStart, newLayer, layerPose, layerMediaTime, layerRange, trimLayerStart, trimLayerEnd, setPose, addKey, removeKey,
   snapTime, cameraPose, newThree, parseProject, pruneAssets, transitionAt, newEffectLayer, effectAlpha, effectRange, updateCut,
 } from '../src/engine/project.js'
 import { writeZip, readZip } from '../src/engine/zip.js'
@@ -93,6 +93,29 @@ await test('動画レイヤーの出すタイミング', () => {
   delete old.start
   delete old.after
   assert.equal(layerMediaTime(old, 2, 0), 2, '前の版のデータ(start なし)はカットの頭から')
+})
+
+await test('レイヤーの表示時間(画像・動画とも、出す / 消す時刻を別々に変えられる)', () => {
+  let l = newLayer('image')
+  assert.deepEqual(layerRange(l, 4), { a: 0, b: 4 })
+  l = { ...l, ...trimLayerStart(l, 1, 4, 24) }
+  assert.equal(l.showLen, null, '消す時刻はカットの終わりのまま')
+  l = { ...l, ...trimLayerEnd(l, 3, 4, 24) }
+  assert.deepEqual(layerRange(l, 4), { a: 1, b: 3 })
+  assert.equal(layerMediaTime(l, 0.9), null)
+  assert.notEqual(layerMediaTime(l, 1), null)
+  assert.notEqual(layerMediaTime(l, 2.95), null)
+  assert.equal(layerMediaTime(l, 3), null)
+  assert.deepEqual(layerRange({ ...l, ...trimLayerStart(l, 2, 4, 24) }, 4), { a: 2, b: 3 }, '出す時刻を変えても消す時刻は動かない')
+  assert.ok(trimLayerStart(l, 9, 4, 24).showLen > 0, '出す時刻は消す時刻を越えない')
+  assert.ok(trimLayerEnd(l, 0, 4, 24).showLen > 0)
+  assert.equal(trimLayerStart(l, -1, 4, 24).start, 0)
+  assert.equal(trimLayerEnd(l, 4, 4, 24).showLen, null, 'カットの終わりまで伸ばすと尺についてくる')
+  const old = newLayer('image')
+  delete old.start
+  delete old.showLen
+  assert.deepEqual(layerRange(old, 2), { a: 0, b: 2 }, '前の版のデータはカット全体')
+  assert.equal(layerMediaTime(old, 1), 1)
 })
 
 await test('カメラの補間', () => {
