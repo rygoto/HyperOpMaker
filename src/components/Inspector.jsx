@@ -337,7 +337,8 @@ function TextPanel({ project, layer, local, actions: a }) {
     const m = project.height * 0.06
     const x = cx * Math.max(0, project.width / 2 - m - (L.w * s) / 2)
     const y = cy * Math.max(0, project.height / 2 - m - (L.h * s) / 2)
-    if (cx !== 0) set({ align: cx < 0 ? 'left' : 'right' })
+    // 横書きは置いた側に揃える(縦書きは揃えが上下なのでそのまま)
+    if (cx !== 0 && !layer.vertical) set({ align: cx < 0 ? 'left' : 'right' })
     a.setPose(layer.id, { x, y })
   }
   const dur = (v) => Math.max(0, Math.round(v * fps) / fps)
@@ -365,11 +366,15 @@ function TextPanel({ project, layer, local, actions: a }) {
         <label className="inline"><input type="checkbox" checked={!!layer.shadow} onChange={(e) => set({ shadow: e.target.checked })} /> 影</label>
       </div>
       <div className="row wrap">
+        <button className={`small ${!layer.vertical ? 'primary' : ''}`} onClick={() => set({ vertical: false })}>横書き</button>
+        <button className={`small ${layer.vertical ? 'primary' : ''}`} onClick={() => set({ vertical: true, align: 'left' })}>縦書き</button>
+      </div>
+      <div className="row wrap">
         <span className="muted small-text">揃え</span>
-        {[['left', '左'], ['center', '中'], ['right', '右']].map(([v, n]) => (
+        {(layer.vertical ? [['left', '上'], ['center', '中'], ['right', '下']] : [['left', '左'], ['center', '中'], ['right', '右']]).map(([v, n]) => (
           <button key={v} className={`small ${(layer.align ?? 'center') === v ? 'primary' : ''}`} onClick={() => set({ align: v })}>{n}</button>
         ))}
-        <label className="inline">行間 <Num value={layer.lineHeight ?? 1.35} step={0.05} min={0.5} width={52} onChange={(v) => set({ lineHeight: Math.max(0.5, v) }, 'tlh-' + layer.id)} /></label>
+        <label className="inline">{layer.vertical ? '列間' : '行間'} <Num value={layer.lineHeight ?? 1.35} step={0.05} min={0.5} width={52} onChange={(v) => set({ lineHeight: Math.max(0.5, v) }, 'tlh-' + layer.id)} /></label>
         <label className="inline">字間 <Num value={layer.letterSpacing ?? 0} step={0.02} width={52} onChange={(v) => set({ letterSpacing: v }, 'tls-' + layer.id)} /></label>
       </div>
       <div className="row wrap">

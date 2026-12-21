@@ -158,7 +158,8 @@ export function newTextLayer(text = 'テキスト') {
     size: 64,
     bold: true,
     color: '#ffffff',
-    align: 'center',
+    align: 'center', // 縦書きでは left / center / right が 上 / 中 / 下
+    vertical: false,
     lineHeight: 1.35,
     letterSpacing: 0, // 文字の大きさに対する比
     strokeColor: '#000000',

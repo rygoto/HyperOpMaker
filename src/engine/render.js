@@ -213,14 +213,22 @@ export function drawFrame(ctx, opts) {
 let measureCtx = null
 const layoutCache = new Map()
 
+// 縦書きで横に寝かせる文字(のばし棒・括弧・ダッシュなど)と、右上に寄せる句読点・小さい仮名
+const V_ROTATE = new Set(Array.from('ー－‐―—–〜～…‥（）「」『』【】〔〕［］｛｝〈〉《》＜＞＝：；'))
+const V_PUNCT = new Set(Array.from('、。，．'))
+const V_SMALL = new Set(Array.from('ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ'))
+const HALF = /[\x20-\x7e\uff61-\uff9f]/ // 半角(縦書きでは横に寝かせて並べる)
+
 /**
  * 文字の組み方(プロジェクト解像度のピクセル、拡大前)。箱の左上が (0, 0)。
- * lines[].chars[] … { ch, x }(行の中の位置)、w / h … 箱の大きさ
+ *   lines[].chars[] … { ch, cx, cy(文字の中心), rot(寝かせるなら 90) }、w / h … 箱の大きさ
+ * 縦書き(layer.vertical)は1行が1列で、右の列から左へ進む。揃えの左 / 中 / 右は上 / 中 / 下になる
  */
 export function textLayout(layer) {
   const size = Math.max(1, layer.size ?? 64)
   const font = textFont(layer, size)
-  const key = JSON.stringify([layer.text, font, layer.lineHeight, layer.letterSpacing, layer.align])
+  const vertical = !!layer.vertical
+  const key = JSON.stringify([layer.text, font, layer.lineHeight, layer.letterSpacing, layer.align, vertical])
   const hit = layoutCache.get(key)
   if (hit) return hit
   if (!measureCtx) {
@@ -230,18 +238,53 @@ export function textLayout(layer) {
   measureCtx.font = font
   const gap = (layer.letterSpacing ?? 0) * size
   const lineH = size * (layer.lineHeight ?? 1.35)
-  const lines = String(layer.text ?? '').split('\n').map((line) => {
-    const chs = Array.from(line)
-    const chars = chs.map((ch, i) => ({ ch, x: measureCtx.measureText(chs.slice(0, i).join('')).width + i * gap }))
-    const w = chs.length ? measureCtx.measureText(line).width + (chs.length - 1) * gap : 0
-    return { chars, w }
-  })
-  const w = Math.max(size * 0.5, ...lines.map((l) => l.w))
-  for (const l of lines) {
-    const off = layer.align === 'left' ? 0 : layer.align === 'right' ? w - l.w : (w - l.w) / 2
-    for (const c of l.chars) c.x += off
+  const width = (ch) => measureCtx.measureText(ch).width
+  const rows = String(layer.text ?? '').split('\n').map((line) => Array.from(line))
+  let lines
+  let w
+  let h
+  if (!vertical) {
+    lines = rows.map((chs, li) => {
+      const chars = chs.map((ch, i) => {
+        const x = measureCtx.measureText(chs.slice(0, i).join('')).width + i * gap
+        return { ch, cx: x + width(ch) / 2, cy: lineH * (li + 0.5), rot: 0 }
+      })
+      return { chars, len: chs.length ? measureCtx.measureText(chs.join('')).width + (chs.length - 1) * gap : 0 }
+    })
+    w = Math.max(size * 0.5, ...lines.map((l) => l.len))
+    h = Math.max(lineH, lines.length * lineH)
+    for (const l of lines) {
+      const off = layer.align === 'left' ? 0 : layer.align === 'right' ? w - l.len : (w - l.len) / 2
+      for (const c of l.chars) c.cx += off
+    }
+  } else {
+    w = Math.max(lineH, rows.length * lineH)
+    lines = rows.map((chs, li) => {
+      const cx = w - lineH * (li + 0.5)
+      let y = 0
+      const chars = chs.map((ch) => {
+        const half = HALF.test(ch)
+        const adv = half ? width(ch) : size
+        const c = { ch, cx, cy: y + adv / 2, rot: half || V_ROTATE.has(ch) ? 90 : 0 }
+        if (V_PUNCT.has(ch)) {
+          c.cx += size * 0.55
+          c.cy -= size * 0.55
+        } else if (V_SMALL.has(ch)) {
+          c.cx += size * 0.1
+          c.cy -= size * 0.1
+        }
+        y += adv + gap
+        return c
+      })
+      return { chars, len: Math.max(0, y - gap) }
+    })
+    h = Math.max(size * 0.5, ...lines.map((l) => l.len))
+    for (const l of lines) {
+      const off = layer.align === 'left' ? 0 : layer.align === 'right' ? h - l.len : (h - l.len) / 2
+      for (const c of l.chars) c.cy += off
+    }
   }
-  const out = { lines, w, h: Math.max(lineH, lines.length * lineH), lineH, size, font }
+  const out = { lines, w, h, lineH, size, font, vertical }
   if (layoutCache.size > 200) layoutCache.clear()
   layoutCache.set(key, out)
   return out
@@ -270,18 +313,20 @@ function drawText(ctx, layer, pose, state, W, H, k) {
     ctx.translate(0, (1 - e) * L.size * 0.6 * (out ? -1 : 1))
   }
   if (anim === 'wipe') {
+    // 横書きは左から、縦書きは上から拭く
     const pad = L.size + (layer.strokeWidth ?? 0) * 2
-    const x0 = out ? L.w * (1 - e) : -pad
-    const x1 = out ? L.w + pad : L.w * e
+    const len = L.vertical ? L.h : L.w
+    const s0 = out ? len * (1 - e) : -pad
+    const s1 = out ? len + pad : len * e
     ctx.beginPath()
-    ctx.rect(x0, -pad, Math.max(0, x1 - x0), L.h + pad * 2)
+    if (L.vertical) ctx.rect(-pad, s0, L.w + pad * 2, Math.max(0, s1 - s0))
+    else ctx.rect(s0, -pad, Math.max(0, s1 - s0), L.h + pad * 2)
     ctx.clip()
   }
   // 1文字ずつ並べる(1文字ずつの動きに使う。フチは全部描いてから中を塗るので、隣の文字のフチが乗らない)
   const glyphs = []
   let i = 0
-  L.lines.forEach((line, li) => {
-    const y = L.lineH * (li + 0.5)
+  for (const line of L.lines) {
     for (const c of line.chars) {
       let a = alpha
       let dy = 0
@@ -291,11 +336,11 @@ function drawText(ctx, layer, pose, state, W, H, k) {
         if (anim === 'chars') dy = (1 - ease('out', cp)) * L.size * 0.35 * (out ? -1 : 1)
       }
       i++
-      if (a > 0 && c.ch.trim()) glyphs.push({ ch: c.ch, x: c.x, y: y + dy, a })
+      if (a > 0 && c.ch.trim()) glyphs.push({ ch: c.ch, x: c.cx, y: c.cy + dy, rot: c.rot, a })
     }
-  })
+  }
   ctx.font = L.font
-  ctx.textAlign = 'left'
+  ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const base = ctx.globalAlpha
   const stroke = Math.max(0, layer.strokeWidth ?? 0)
@@ -306,22 +351,30 @@ function drawText(ctx, layer, pose, state, W, H, k) {
     ctx.shadowBlur = on ? shadow.blur : 0
     ctx.shadowOffsetY = on ? shadow.off : 0
   }
+  const each = (draw) => {
+    for (const g of glyphs) {
+      ctx.globalAlpha = base * g.a
+      if (!g.rot) {
+        draw(g.ch, g.x, g.y)
+        continue
+      }
+      ctx.save()
+      ctx.translate(g.x, g.y)
+      ctx.rotate((g.rot * Math.PI) / 180)
+      draw(g.ch, 0, 0)
+      ctx.restore()
+    }
+  }
   if (stroke > 0) {
     setShadow(!!shadow)
     ctx.lineJoin = 'round'
     ctx.lineWidth = stroke * 2
     ctx.strokeStyle = layer.strokeColor || '#000'
-    for (const g of glyphs) {
-      ctx.globalAlpha = base * g.a
-      ctx.strokeText(g.ch, g.x, g.y)
-    }
+    each((ch, x, y) => ctx.strokeText(ch, x, y))
   }
   setShadow(!!shadow && stroke <= 0)
   ctx.fillStyle = layer.color || '#fff'
-  for (const g of glyphs) {
-    ctx.globalAlpha = base * g.a
-    ctx.fillText(g.ch, g.x, g.y)
-  }
+  each((ch, x, y) => ctx.fillText(ch, x, y))
   ctx.restore()
 }
 
