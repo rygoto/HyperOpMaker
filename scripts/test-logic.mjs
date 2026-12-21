@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   newProject, addCutAt, cutSpans, spanAt, removeCut, moveCutStart, newLayer, layerPose, layerMediaTime, layerRange, trimLayerStart, trimLayerEnd, setPose, addKey, removeKey,
   snapTime, cameraPose, newThree, parseProject, pruneAssets, transitionAt, newEffectLayer, effectAlpha, effectRange, updateCut,
+  newTextLayer, textAnimState, charProgress,
 } from '../src/engine/project.js'
 import { writeZip, readZip } from '../src/engine/zip.js'
 
@@ -191,6 +192,42 @@ await test('無圧縮 ZIP の往復(日本語の名前)', async () => {
   const m = await readZip(blob)
   assert.equal(await m.get('project.json').text(), '{"a":1}')
   assert.deepEqual([...new Uint8Array(await m.get('assets/x/絵.png').arrayBuffer())], [1, 2, 3])
+})
+
+
+await test('文字レイヤー: 出す時刻から出し方、消す時刻に向けて消し方がかかる', () => {
+  const l = { ...newTextLayer('山田'), start: 1, showLen: 3, inAnim: 'fade', inDur: 0.5, outAnim: 'type', outDur: 1 }
+  assert.equal(textAnimState(l, 0.9, 10), null, '出る前')
+  assert.deepEqual(textAnimState(l, 1.25, 10), { anim: 'fade', p: 0.5, out: false })
+  assert.deepEqual(textAnimState(l, 2, 10), { anim: 'none', p: 1, out: false })
+  assert.deepEqual(textAnimState(l, 3.5, 10), { anim: 'type', p: 0.5, out: true })
+  assert.equal(textAnimState(l, 4, 10), null, '消えた後')
+  const whole = { ...l, start: 0, showLen: null }
+  assert.equal(textAnimState(whole, 5.5, 6).p, 0.5, 'カット全体なら、カットの終わりに向けて消える')
+  const none = { ...l, inAnim: 'none', outAnim: 'none' }
+  assert.deepEqual(textAnimState(none, 1, 10), { anim: 'none', p: 1, out: false })
+})
+
+await test('文字レイヤー: 1文字ずつの見え方', () => {
+  assert.deepEqual([0, 1, 2, 3].map((i) => charProgress('type', 0.5, i, 4)), [1, 1, 0, 0])
+  assert.deepEqual([0, 1, 2, 3].map((i) => charProgress('type', 0.5, i, 4, true)), [1, 1, 0, 0], '消えるときは後ろから')
+  assert.equal(charProgress('chars', 0, 0, 10), 0)
+  assert.equal(charProgress('chars', 1, 9, 10), 1)
+  assert.ok(charProgress('chars', 0.3, 0, 10) > charProgress('chars', 0.3, 5, 10), '頭の文字から出る')
+  assert.ok(charProgress('chars', 0.7, 0, 10, true) < charProgress('chars', 0.7, 9, 10, true), '消えるときは頭の文字から')
+})
+
+await test('文字レイヤーは保存して開いても設定が残り、素材を持たない', () => {
+  const p = newProject()
+  p.cuts[0].layers.push({ ...newTextLayer('監督\n田中'), size: 40, inAnim: 'chars' })
+  const q = parseProject(JSON.stringify(p))
+  const l = q.cuts[0].layers[0]
+  assert.equal(l.type, 'text')
+  assert.equal(l.text, '監督\n田中')
+  assert.equal(l.size, 40)
+  assert.equal(l.inAnim, 'chars')
+  assert.equal(l.outAnim, 'fade', '足りない項目は既定値')
+  assert.deepEqual(Object.keys(pruneAssets(q).assets), [])
 })
 
 console.log(`\n${n} 件 OK`)

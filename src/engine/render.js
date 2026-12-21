@@ -1,9 +1,9 @@
 /**
  * 1コマを canvas に描く(プレビューと書き出しで共通)。
  *   下地 … 差し替え(動画 / 画像) > 3D レイアウト > 仮表示(カット番号)
- *   その上に 2D レイヤー(画像・動画・ペイント・エフェクト)を、リストの順に奥から重ねる
+ *   その上に 2D レイヤー(画像・動画・ペイント・文字・エフェクト)を、リストの順に奥から重ねる
  */
-import { cutName, effectAlpha, layerMediaTime, layerPose, spanAt, transitionAt } from './project.js'
+import { charProgress, cutName, ease, effectAlpha, layerMediaTime, layerPose, spanAt, textAnimState, textFont, transitionAt } from './project.js'
 
 export function fmtTime(t, fps) {
   const s = Math.max(0, t)
@@ -118,6 +118,11 @@ function drawCut(ctx, span, t, opts) {
       ctx.restore()
       continue
     }
+    if (layer.type === 'text') {
+      const state = textAnimState(layer, local, span.end - span.start)
+      if (state) drawText(ctx, layer, layerPose(layer, local), state, W, H, k)
+      continue
+    }
     const mediaT = layerMediaTime(layer, local, store.get(layer.assetId)?.duration ?? 0)
     if (mediaT == null) continue // まだ出る前 / 終わって消えた
     const src = source(store, layer.assetId, mediaT, getVideo)
@@ -203,11 +208,137 @@ export function drawFrame(ctx, opts) {
   return span
 }
 
+/* ---------------- 文字 ---------------- */
+
+let measureCtx = null
+const layoutCache = new Map()
+
+/**
+ * 文字の組み方(プロジェクト解像度のピクセル、拡大前)。箱の左上が (0, 0)。
+ * lines[].chars[] … { ch, x }(行の中の位置)、w / h … 箱の大きさ
+ */
+export function textLayout(layer) {
+  const size = Math.max(1, layer.size ?? 64)
+  const font = textFont(layer, size)
+  const key = JSON.stringify([layer.text, font, layer.lineHeight, layer.letterSpacing, layer.align])
+  const hit = layoutCache.get(key)
+  if (hit) return hit
+  if (!measureCtx) {
+    const c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(4, 4) : document.createElement('canvas')
+    measureCtx = c.getContext('2d')
+  }
+  measureCtx.font = font
+  const gap = (layer.letterSpacing ?? 0) * size
+  const lineH = size * (layer.lineHeight ?? 1.35)
+  const lines = String(layer.text ?? '').split('\n').map((line) => {
+    const chs = Array.from(line)
+    const chars = chs.map((ch, i) => ({ ch, x: measureCtx.measureText(chs.slice(0, i).join('')).width + i * gap }))
+    const w = chs.length ? measureCtx.measureText(line).width + (chs.length - 1) * gap : 0
+    return { chars, w }
+  })
+  const w = Math.max(size * 0.5, ...lines.map((l) => l.w))
+  for (const l of lines) {
+    const off = layer.align === 'left' ? 0 : layer.align === 'right' ? w - l.w : (w - l.w) / 2
+    for (const c of l.chars) c.x += off
+  }
+  const out = { lines, w, h: Math.max(lineH, lines.length * lineH), lineH, size, font }
+  if (layoutCache.size > 200) layoutCache.clear()
+  layoutCache.set(key, out)
+  return out
+}
+
+/** 文字レイヤーを描く。state は textAnimState の結果 */
+function drawText(ctx, layer, pose, state, W, H, k) {
+  if (pose.opacity <= 0) return
+  const L = textLayout(layer)
+  const n = L.lines.reduce((m, l) => m + l.chars.length, 0)
+  if (n === 0) return
+  const { anim, p, out } = state
+  const e = ease('inout', p)
+  const sc = pose.scale * k
+  ctx.save()
+  ctx.globalAlpha = Math.min(1, pose.opacity)
+  ctx.globalCompositeOperation = layer.blend || 'source-over'
+  ctx.translate(W / 2 + pose.x * k, H / 2 + pose.y * k)
+  ctx.rotate((pose.rot * Math.PI) / 180)
+  ctx.scale(sc, sc)
+  ctx.translate(-L.w / 2, -L.h / 2)
+  let alpha = 1
+  if (anim === 'fade') alpha = e
+  if (anim === 'rise') {
+    alpha = e
+    ctx.translate(0, (1 - e) * L.size * 0.6 * (out ? -1 : 1))
+  }
+  if (anim === 'wipe') {
+    const pad = L.size + (layer.strokeWidth ?? 0) * 2
+    const x0 = out ? L.w * (1 - e) : -pad
+    const x1 = out ? L.w + pad : L.w * e
+    ctx.beginPath()
+    ctx.rect(x0, -pad, Math.max(0, x1 - x0), L.h + pad * 2)
+    ctx.clip()
+  }
+  // 1文字ずつ並べる(1文字ずつの動きに使う。フチは全部描いてから中を塗るので、隣の文字のフチが乗らない)
+  const glyphs = []
+  let i = 0
+  L.lines.forEach((line, li) => {
+    const y = L.lineH * (li + 0.5)
+    for (const c of line.chars) {
+      let a = alpha
+      let dy = 0
+      if (anim === 'type' || anim === 'chars') {
+        const cp = charProgress(anim, p, i, n, out)
+        a = anim === 'chars' ? ease('out', cp) : cp
+        if (anim === 'chars') dy = (1 - ease('out', cp)) * L.size * 0.35 * (out ? -1 : 1)
+      }
+      i++
+      if (a > 0 && c.ch.trim()) glyphs.push({ ch: c.ch, x: c.x, y: y + dy, a })
+    }
+  })
+  ctx.font = L.font
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  const base = ctx.globalAlpha
+  const stroke = Math.max(0, layer.strokeWidth ?? 0)
+  // 影は変形に乗らないので、画面上の大きさで指定する
+  const shadow = layer.shadow ? { blur: L.size * 0.12 * sc, off: L.size * 0.04 * sc } : null
+  const setShadow = (on) => {
+    ctx.shadowColor = on ? 'rgba(0,0,0,0.6)' : 'transparent'
+    ctx.shadowBlur = on ? shadow.blur : 0
+    ctx.shadowOffsetY = on ? shadow.off : 0
+  }
+  if (stroke > 0) {
+    setShadow(!!shadow)
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = stroke * 2
+    ctx.strokeStyle = layer.strokeColor || '#000'
+    for (const g of glyphs) {
+      ctx.globalAlpha = base * g.a
+      ctx.strokeText(g.ch, g.x, g.y)
+    }
+  }
+  setShadow(!!shadow && stroke <= 0)
+  ctx.fillStyle = layer.color || '#fff'
+  for (const g of glyphs) {
+    ctx.globalAlpha = base * g.a
+    ctx.fillText(g.ch, g.x, g.y)
+  }
+  ctx.restore()
+}
+
+/** レイヤーの大きさ(プロジェクト解像度のピクセル、拡大前) */
+export function layerSize(project, layer, store) {
+  if (layer.type === 'paint') return { w: project.width, h: project.height }
+  if (layer.type === 'text') {
+    const L = textLayout(layer)
+    return { w: L.w, h: L.h }
+  }
+  const item = store?.get(layer.assetId)
+  return { w: layer.width || item?.width || 0, h: layer.height || item?.height || 0 }
+}
+
 /** レイヤーの、ステージ(W×H)上の四隅(当たり判定と枠表示に使う) */
 export function layerCorners(project, layer, local, W, store) {
-  const item = store.get(layer.assetId)
-  const w = layer.type === 'paint' ? project.width : layer.width || item?.width || 0
-  const h = layer.type === 'paint' ? project.height : layer.height || item?.height || 0
+  const { w, h } = layerSize(project, layer, store)
   const pose = layerPose(layer, local)
   const k = W / project.width
   const H = (project.height / project.width) * W

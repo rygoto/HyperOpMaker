@@ -1,5 +1,5 @@
-import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, EFFECT_ANCHOR_NAMES, EFFECT_DIR_NAMES, EFFECT_PRESETS, TRANSITION_DEFAULT_DURATION, cutName, effectRange, layerPose, layerRange, trimLayerEnd, trimLayerStart } from '../engine/project.js'
-import { fmtTime } from '../engine/render.js'
+import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, EFFECT_ANCHOR_NAMES, EFFECT_DIR_NAMES, EFFECT_PRESETS, TEXT_ANIM_NAMES, TEXT_FONTS, TRANSITION_DEFAULT_DURATION, cutName, effectRange, layerPose, layerRange, trimLayerEnd, trimLayerStart } from '../engine/project.js'
+import { fmtTime, textLayout } from '../engine/render.js'
 import { VISUAL_ACCEPT } from '../engine/assets.js'
 import { useRef, useState } from 'react'
 
@@ -129,6 +129,7 @@ export default function Inspector({ project, span, local, assets, selectedLayerI
         <div className="row">
           <button onClick={a.addPaint}>🖌 ペイントを足す</button>
           <FileButton accept={VISUAL_ACCEPT} onFile={a.addLayerFile}>＋ 画像 / 動画</FileButton>
+          <button onClick={a.addText} title="キャスト・スタッフ表記などの文字を、再生位置から出す">🔤 文字を足す</button>
           <select className="add-effect" value="" onChange={(e) => e.target.value && a.addEffect(e.target.value)} title="白飛び・暗転などを、カットの頭か尻にレイヤーとして足す">
             <option value="">✨ エフェクトを足す</option>
             <optgroup label="カット頭">
@@ -143,7 +144,7 @@ export default function Inspector({ project, span, local, assets, selectedLayerI
           {cut.layers.map((l, i) => (
             <li key={l.id} className={l.id === selectedLayerId ? 'on' : ''} onClick={() => a.selectLayer(l.id)}>
               <button className="icon" onClick={(e) => { e.stopPropagation(); a.updateLayer(l.id, { visible: !l.visible }) }}>{l.visible ? '👁' : '—'}</button>
-              <span className="grow ellipsis">{l.type === 'paint' ? '🖌' : l.type === 'video' ? '🎞' : l.type === 'effect' ? '✨' : '🖼'} {l.name}</span>
+              <span className="grow ellipsis">{l.type === 'paint' ? '🖌' : l.type === 'video' ? '🎞' : l.type === 'effect' ? '✨' : l.type === 'text' ? '🔤' : '🖼'} {l.name}</span>
               {l.type === 'effect' && <span className="muted small-text">{EFFECT_ANCHOR_NAMES[l.anchor]} {(l.duration ?? 0).toFixed(2)}s</span>}
               {l.keys.length > 0 && <span className="muted">◆{l.keys.length}</span>}
               <button className="icon" disabled={i === 0} onClick={(e) => { e.stopPropagation(); a.moveLayer(l.id, -1) }}>▲</button>
@@ -264,6 +265,7 @@ function LayerPanel({ project, layer, local, len, asset, actions: a }) {
         </select>
       </label>
 
+      {layer.type === 'text' && <TextPanel project={project} layer={layer} local={local} actions={a} />}
       {layer.type !== 'effect' && <LayerTiming key={layer.id} project={project} layer={layer} local={local} len={len} asset={asset} actions={a} />}
       {layer.type === 'effect' ? <EffectPanel project={project} layer={layer} local={local} len={len} actions={a} /> : <>
 
@@ -280,8 +282,8 @@ function LayerPanel({ project, layer, local, len, asset, actions: a }) {
       </div>
       <div className="row wrap">
         <button className="small" onClick={() => set({ x: 0, y: 0 })}>中央へ</button>
-        <button className="small" onClick={() => a.fitLayer(layer.id, 'cover')}>画面いっぱい</button>
-        <button className="small" onClick={() => a.fitLayer(layer.id, 'contain')}>収める</button>
+        {layer.type !== 'text' && <button className="small" onClick={() => a.fitLayer(layer.id, 'cover')}>画面いっぱい</button>}
+        {layer.type !== 'text' && <button className="small" onClick={() => a.fitLayer(layer.id, 'contain')}>収める</button>}
         <button className="small" onClick={() => set({ scale: 1, rot: 0 })}>等倍</button>
       </div>
 
@@ -310,6 +312,92 @@ function LayerPanel({ project, layer, local, len, asset, actions: a }) {
       </ul>
       </>}
     </section>
+  )
+}
+
+const PLACES = [
+  [-1, -1, '左上'], [0, -1, '上'], [1, -1, '右上'],
+  [-1, 0, '左'], [0, 0, '中央'], [1, 0, '右'],
+  [-1, 1, '左下'], [0, 1, '下'], [1, 1, '右下'],
+]
+
+/** 文字レイヤー: 文言・見た目・出し方 */
+function TextPanel({ project, layer, local, actions: a }) {
+  const fps = project.fps
+  const set = (patch, key) => a.updateLayer(layer.id, patch, key)
+  const setText = (text) => {
+    const first = (layer.text ?? '').split('\n')[0]
+    // 名前を自分で付けていなければ、名前も1行目に合わせる
+    const auto = !layer.name || layer.name === first || layer.name === '文字'
+    set(auto ? { text, name: text.split('\n')[0] || '文字' } : { text }, 'txt-' + layer.id)
+  }
+  const place = (cx, cy) => {
+    const L = textLayout(layer)
+    const s = layerPose(layer, local).scale
+    const m = project.height * 0.06
+    const x = cx * Math.max(0, project.width / 2 - m - (L.w * s) / 2)
+    const y = cy * Math.max(0, project.height / 2 - m - (L.h * s) / 2)
+    if (cx !== 0) set({ align: cx < 0 ? 'left' : 'right' })
+    a.setPose(layer.id, { x, y })
+  }
+  const dur = (v) => Math.max(0, Math.round(v * fps) / fps)
+  return (
+    <>
+      <h5>文字</h5>
+      <textarea rows={3} value={layer.text ?? ''} placeholder="例: 主人公 / 声 山田花子" onChange={(e) => setText(e.target.value)} />
+      <div className="row wrap">
+        <label className="inline">大きさ <Num value={layer.size ?? 64} min={4} onChange={(v) => set({ size: Math.max(4, v) }, 'tsize-' + layer.id)} /></label>
+        <input type="range" min="12" max="300" step="1" value={layer.size ?? 64} onChange={(e) => set({ size: +e.target.value }, 'tsize-' + layer.id)} />
+      </div>
+      <div className="row wrap">
+        <select value={layer.font ?? 'gothic'} onChange={(e) => set({ font: e.target.value, fontCustom: '' })}>
+          {Object.entries(TEXT_FONTS).map(([v, f]) => <option key={v} value={v}>{f.name}</option>)}
+        </select>
+        <input style={{ width: 120 }} placeholder="フォント名(任意)" value={layer.fontCustom ?? ''} onChange={(e) => set({ fontCustom: e.target.value }, 'tfont-' + layer.id)} title="PC に入っているフォントの名前。空なら左の種類" />
+        <label className="inline"><input type="checkbox" checked={!!layer.bold} onChange={(e) => set({ bold: e.target.checked })} /> 太字</label>
+      </div>
+      <div className="row wrap">
+        <span className="muted small-text">色</span>
+        <input type="color" value={layer.color ?? '#ffffff'} onChange={(e) => set({ color: e.target.value }, 'tcol-' + layer.id)} />
+        <span className="muted small-text">フチ</span>
+        <Num value={layer.strokeWidth ?? 0} min={0} max={40} width={48} onChange={(v) => set({ strokeWidth: Math.max(0, v) }, 'tsw-' + layer.id)} />
+        <input type="color" value={layer.strokeColor ?? '#000000'} onChange={(e) => set({ strokeColor: e.target.value }, 'tsc-' + layer.id)} />
+        <label className="inline"><input type="checkbox" checked={!!layer.shadow} onChange={(e) => set({ shadow: e.target.checked })} /> 影</label>
+      </div>
+      <div className="row wrap">
+        <span className="muted small-text">揃え</span>
+        {[['left', '左'], ['center', '中'], ['right', '右']].map(([v, n]) => (
+          <button key={v} className={`small ${(layer.align ?? 'center') === v ? 'primary' : ''}`} onClick={() => set({ align: v })}>{n}</button>
+        ))}
+        <label className="inline">行間 <Num value={layer.lineHeight ?? 1.35} step={0.05} min={0.5} width={52} onChange={(v) => set({ lineHeight: Math.max(0.5, v) }, 'tlh-' + layer.id)} /></label>
+        <label className="inline">字間 <Num value={layer.letterSpacing ?? 0} step={0.02} width={52} onChange={(v) => set({ letterSpacing: v }, 'tls-' + layer.id)} /></label>
+      </div>
+      <div className="row wrap">
+        <span className="muted small-text">置く所</span>
+        <div className="place-grid">
+          {PLACES.map(([cx, cy, n]) => <button key={n} className="small" onClick={() => place(cx, cy)}>{n}</button>)}
+        </div>
+      </div>
+      <div className="row wrap">
+        <label className="inline">
+          出し方
+          <select value={layer.inAnim ?? 'none'} onChange={(e) => set({ inAnim: e.target.value })}>
+            {Object.entries(TEXT_ANIM_NAMES).map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+          </select>
+        </label>
+        {layer.inAnim !== 'none' && <label className="inline"><Num value={layer.inDur ?? 0.5} step={1 / fps} min={0} width={56} onChange={(v) => set({ inDur: dur(v) }, 'tind-' + layer.id)} /> 秒</label>}
+      </div>
+      <div className="row wrap">
+        <label className="inline">
+          消し方
+          <select value={layer.outAnim ?? 'none'} onChange={(e) => set({ outAnim: e.target.value })}>
+            {Object.entries(TEXT_ANIM_NAMES).map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+          </select>
+        </label>
+        {layer.outAnim !== 'none' && <label className="inline"><Num value={layer.outDur ?? 0.5} step={1 / fps} min={0} width={56} onChange={(v) => set({ outDur: dur(v) }, 'toutd-' + layer.id)} /> 秒</label>}
+      </div>
+      <p className="muted small-text">プレビューの文字をドラッグで移動、ホイール / ピンチで拡大できます。消し方は「消す」時刻(カット全体ならカットの終わり)に向けてかかります。</p>
+    </>
   )
 }
 

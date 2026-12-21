@@ -48,6 +48,7 @@ export function newCut(start, index = 0) {
 /** 2D レイヤー。image / video / paint は素材(assetId)を持つ。effect は素材なしで画面全体に色を塗る */
 export function newLayer(type, { name, assetId = null, width = 0, height = 0 } = {}) {
   if (type === 'effect') return newEffectLayer()
+  if (type === 'text') return newTextLayer()
   return {
     id: uid('ly'),
     type, // 'image' | 'video' | 'paint'
@@ -126,6 +127,96 @@ export function effectAlpha(layer, local, len) {
   if (layer.dir === 'hold') return strength
   const k = ease(layer.curve ?? 'inout', (local - a) / (b - a))
   return strength * (layer.dir === 'in' ? k : 1 - k)
+}
+
+/* ---------------- 文字レイヤー(キャスト・スタッフ表記など) ---------------- */
+
+/**
+ * ベタ打ちの文字。位置・動き・表示時間は画像レイヤーと同じ(base / keys / start / showLen)。
+ *   size … 文字の大きさ(プロジェクト解像度のピクセル)。拡大(scale)はその上にかかる
+ *   inAnim / outAnim … 出るとき / 消えるときの文字の出し方(TEXT_ANIM_NAMES)、inDur / outDur … その長さ(秒)
+ */
+export function newTextLayer(text = 'テキスト') {
+  return {
+    id: uid('ly'),
+    type: 'text',
+    name: text.split('\n')[0] || '文字',
+    assetId: null,
+    width: 0,
+    height: 0,
+    visible: true,
+    blend: 'source-over',
+    base: { x: 0, y: 0, scale: 1, rot: 0, opacity: 1 },
+    keys: [],
+    start: 0,
+    showLen: null,
+    offset: 0,
+    after: 'hold',
+    text,
+    font: 'gothic',
+    fontCustom: '',
+    size: 64,
+    bold: true,
+    color: '#ffffff',
+    align: 'center',
+    lineHeight: 1.35,
+    letterSpacing: 0, // 文字の大きさに対する比
+    strokeColor: '#000000',
+    strokeWidth: 0, // ピクセル(0 = フチなし)
+    shadow: true,
+    inAnim: 'fade',
+    inDur: 0.5,
+    outAnim: 'fade',
+    outDur: 0.5,
+  }
+}
+
+export const TEXT_FONTS = {
+  gothic: { name: 'ゴシック', css: '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", system-ui, sans-serif' },
+  mincho: { name: '明朝', css: '"Hiragino Mincho ProN", "Yu Mincho", "YuMincho", "MS PMincho", serif' },
+  maru: { name: '丸ゴシック', css: '"Hiragino Maru Gothic ProN", "M PLUS Rounded 1c", "Kosugi Maru", "Yu Gothic", sans-serif' },
+  mono: { name: '等幅', css: 'ui-monospace, "BIZ UDGothic", "MS Gothic", monospace' },
+}
+
+/** canvas の font に渡す文字列(大きさはピクセル) */
+export function textFont(layer, size = layer.size ?? 64) {
+  const family = layer.fontCustom?.trim() ? `"${layer.fontCustom.trim().replace(/"/g, '')}", ${TEXT_FONTS.gothic.css}` : (TEXT_FONTS[layer.font] ?? TEXT_FONTS.gothic).css
+  return `${layer.bold ? 700 : 400} ${Math.max(1, size)}px ${family}`
+}
+
+/**
+ * 文字の出し方。消えるときは同じ動きを逆に回す(タイプ → 後ろから消える、1文字ずつ → 頭から消える)
+ *   fade … 全体がふわっと / type … 1文字ずつパッと(タイプライター) / chars … 1文字ずつふわっと浮かぶ
+ *   rise … 下から浮かび上がる / wipe … 左から拭くように
+ */
+export const TEXT_ANIM_NAMES = { none: 'なし(パッと)', fade: 'フェード', type: 'タイプ(1文字ずつ)', chars: '1文字ずつふわっと', rise: '下から浮かぶ', wipe: '左からワイプ' }
+
+/**
+ * 文字レイヤーの、カット頭から local 秒の時点の出かた。出ていなければ null。
+ *   anim … 今かかっている動き('none' ならそのまま)、p … その進み(0 = 何も見えない、1 = 全部見える)、out … 消える側か
+ * 出る動きと消える動きが重なるほど短いときは、見え方の少ないほうを使う
+ */
+export function textAnimState(layer, local, len) {
+  const { a, b } = layerRange(layer, len)
+  if (local < a - 1e-6 || local >= b - 1e-6) return null
+  const inD = layer.inAnim && layer.inAnim !== 'none' ? Math.max(0, layer.inDur ?? 0) : 0
+  const outD = layer.outAnim && layer.outAnim !== 'none' ? Math.max(0, layer.outDur ?? 0) : 0
+  const pin = inD > 0 ? Math.min(1, (local - a) / inD) : 1
+  const pout = outD > 0 ? Math.min(1, (b - local) / outD) : 1
+  if (pin >= 1 && pout >= 1) return { anim: 'none', p: 1, out: false }
+  if (pin <= pout) return { anim: layer.inAnim, p: Math.max(0, pin), out: false }
+  return { anim: layer.outAnim, p: Math.max(0, pout), out: true }
+}
+
+/** 1文字ずつの動き(type / chars)で、n 文字のうち i 番目(0 始まり)の見え方 0〜1 */
+export function charProgress(anim, p, i, n, out = false) {
+  if (n <= 0) return 1
+  // 消えるときは、タイプは後ろから、1文字ずつは頭から消える
+  if (anim === 'type') return p * n > i + 1e-9 ? 1 : 0
+  const j = out ? n - 1 - i : i
+  const w = Math.min(1, 4 / n) // 1文字が出きるまでにかかる割合(重なりながら順に出る)
+  const s = n > 1 ? (j / (n - 1)) * (1 - w) : 0
+  return Math.max(0, Math.min(1, (p - s) / w))
 }
 
 export const AFTER_NAMES = { hold: '最後のコマで止める', hide: '消える', loop: 'くり返す' }
@@ -559,8 +650,7 @@ export function parseProject(text) {
     p.cuts.map((c, i) => ({
       ...newCut(0, i),
       ...c,
-      layers: (c.layers ?? []).map((l) => ({ ...newLayer(l.type), ...l, id: l.id ?? uid('ly'), base: { ...newLayer(l.type).base, ...l.base }, keys: l.keys ?? [] })),
-    })),
+      layers: (c.layers ?? []).map((l) => ({ ...newLayer(l.type), ...l, id: l.id ?? uid('ly'), base: { ...newLayer(l.type).base, ...l.base }, keys: l.keys ?? [] })),    })),
   )
   p.cuts = migrateTransitions(p.cuts, p.fps)
   delete p.bundle

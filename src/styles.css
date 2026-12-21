@@ -137,6 +137,7 @@ label.inline { display: inline-flex; margin: 0; white-space: nowrap; }
 .pose-grid label { justify-content: space-between; }
 .pose-grid .span2 { grid-column: span 2; }
 .pose-grid .span2 input[type='range'] { flex: 1; }
+.place-grid { display: grid; grid-template-columns: repeat(3, auto); gap: 3px; }
 .key-badge { color: var(--key); font-size: 11px; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
 

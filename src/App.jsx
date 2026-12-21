@@ -8,11 +8,11 @@ import { AssetStore, AUDIO_ACCEPT, kindOf } from './engine/assets.js'
 import { Player } from './engine/player.js'
 import { ThreeRenderer } from './engine/threeScene.js'
 import {
-  addCutAt, addKey, cutName, cutSpans, layerPose, moveCutStart, newEffectLayer, newLayer, newProject, newThree, parseProject,
+  addCutAt, addKey, cutName, cutSpans, layerPose, moveCutStart, newEffectLayer, newLayer, newProject, newTextLayer, newThree, parseProject,
   projectDuration, removeCut, removeKey, setPose, snapTime, spanAt, updateCut, updateLayer, usedAssetIds, layerRange, trimLayerStart, trimLayerEnd, assetUsages, assetCutTags, assetDownloadName,
 } from './engine/project.js'
 import { writeZip } from './engine/zip.js'
-import { drawFrame, fmtTime } from './engine/render.js'
+import { drawFrame, fmtTime, layerSize } from './engine/render.js'
 import { packProject, unpackProject, isBundleFile } from './engine/bundle.js'
 import { exportMp4, exportPng } from './engine/exportVideo.js'
 import { exportBlender } from './engine/blender.js'
@@ -208,6 +208,15 @@ export default function App() {
       setSelectedLayerId(l.id)
       hist.seal()
     },
+    addText: () => {
+      const l = newTextLayer()
+      // 再生位置から出す(カットの終わり近くなら頭から)
+      const cutLen = span.end - span.start
+      if (local > 0 && local < cutLen - 1) l.start = Math.round(local * project.fps) / project.fps
+      setProject((p) => updateCut(p, cutId, (c) => ({ layers: [...c.layers, l] })))
+      setSelectedLayerId(l.id)
+      hist.seal()
+    },
     selectLayer: (id) => setSelectedLayerId(id),
     updateLayer: (id, patch, key) => setProject((p) => updateLayer(p, cutId, id, patch), key),
     moveLayer: (id, dir) =>
@@ -249,8 +258,9 @@ export default function App() {
     seekLocal: (lt) => seek(span.start + lt),
     fitLayer: (id, mode) => {
       const l = span.cut.layers.find((x) => x.id === id)
-      const w = l.type === 'paint' ? project.width : l.width || 1
-      const h = l.type === 'paint' ? project.height : l.height || 1
+      const { w: lw, h: lh } = layerSize(project, l, store)
+      const w = lw || 1
+      const h = lh || 1
       const k = mode === 'cover' ? Math.max(project.width / w, project.height / h) : Math.min(project.width / w, project.height / h)
       actions.setPose(id, { x: 0, y: 0, scale: k, rot: 0 })
       hist.seal()
@@ -263,8 +273,9 @@ export default function App() {
           const { a: from, b: to } = layerRange(l, cutLen)
           const len = Math.max(0, to - from)
           const cur = layerPose(l, local)
-          const w = (l.type === 'paint' ? p.width : l.width) * cur.scale
-          const h = (l.type === 'paint' ? p.height : l.height) * cur.scale
+          const size = layerSize(p, l, store)
+          const w = size.w * cur.scale
+          const h = size.h * cur.scale
           const key = (t, pose, ease = 'inout') => ({ id: uid('k'), t, ease, ...cur, ...pose })
           const fd = Math.min(0.5, len / 2)
           const keep = (x, y) => l.keys.filter((k) => k.t < x - 1e-6 || k.t > y + 1e-6)
