@@ -1,11 +1,13 @@
 // 純粋なロジックの確認: node scripts/test-logic.mjs
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import {
   newProject, addCutAt, cutSpans, spanAt, removeCut, moveCutStart, newLayer, layerPose, layerMediaTime, layerRange, trimLayerStart, trimLayerEnd, setPose, addKey, removeKey,
   snapTime, cameraPose, newThree, parseProject, pruneAssets, transitionAt, newEffectLayer, effectAlpha, effectRange, updateCut,
   newTextLayer, textAnimState, charProgress,
 } from '../src/engine/project.js'
 import { writeZip, readZip } from '../src/engine/zip.js'
+import { davinciPlan, buildFcpxml, simplifyKeys, folderUrl, mediaNamer, extractedFolder, splitFades } from '../src/engine/davinci.js'
 
 let n = 0
 const test = async (name, fn) => {
@@ -228,6 +230,133 @@ await test('文字レイヤーは保存して開いても設定が残り、素�
   assert.equal(l.inAnim, 'chars')
   assert.equal(l.outAnim, 'fade', '足りない項目は既定値')
   assert.deepEqual(Object.keys(pruneAssets(q).assets), [])
+})
+
+/** 試しのプロジェクト(3カット、2つ目はオーバーラップで入る) */
+function davinciSample() {
+  let p = { ...newProject(), fps: 24 }
+  p = addCutAt(p, 2).project
+  p = addCutAt(p, 5).project
+  const [c1, c2] = p.cuts
+  const pic = { ...newLayer('image', { assetId: 'pic', width: 400, height: 200 }), start: 0.5, showLen: 1 }
+  pic.keys = [{ id: 'a', t: 0.5, x: 0, y: 0, scale: 1, rot: 0, opacity: 1, ease: 'linear' }, { id: 'b', t: 1.5, x: 108, y: 54, scale: 2, rot: 30, opacity: 1, ease: 'linear' }]
+  p = updateCut(p, c1.id, { label: '頭 & <尾>', replace: { assetId: 'mov', offset: 3 }, layers: [pic, newEffectLayer('whiteTail')] })
+  p = updateCut(p, c2.id, { transition: { type: 'dissolve', duration: 0.5 }, layers: [{ ...newTextLayer('あいう'), inAnim: 'type', inDur: 1, outAnim: 'fade', outDur: 0.5 }] })
+  const items = { mov: { kind: 'video', width: 1280, height: 720, duration: 20 }, pic: { kind: 'image', width: 400, height: 200 } }
+  const spans = cutSpans(p, 8)
+  return { p, spans, clips: davinciPlan(p, spans, { get: (id) => items[id] ?? null }) }
+}
+
+await test('DaVinci: 動画は「どこから」の秒から、使う長さだけ切り抜く', () => {
+  const { clips } = davinciSample()
+  const v = clips.find((c) => c.media.type === 'video')
+  assert.deepEqual([v.track, v.from, v.to], [0, 0, 60], 'オーバーラップの 0.5 秒ぶん後ろに延びる')
+  assert.equal(v.media.times.length, 60)
+  assert.equal(v.media.times[0], 3)
+  assert.ok(Math.abs(v.media.times[24] - 4) < 1e-9)
+})
+
+await test('DaVinci: 画像・白飛び・文字が、出ている時間だけ上のトラックに並ぶ', () => {
+  const { clips } = davinciSample()
+  const pic = clips.find((c) => c.media.key === 'image:pic')
+  assert.deepEqual([pic.track, pic.from, pic.to], [1, 12, 36])
+  const fx = clips.find((c) => c.media.type === 'solid')
+  assert.equal(fx.track, 2)
+  assert.equal(fx.to, 48, '白飛びはカットの尻まで')
+  assert.ok(fx.poses.at(-1).opacity > 0.95)
+  const text = clips.filter((c) => c.media.type === 'text')
+  assert.deepEqual(text.map((c) => [c.track, c.from, c.to]), [[4, 48, 120]], '出し方があっても1クリップ')
+  assert.ok(text[0].poses.every((q) => q.opacity === 1), 'フェードは付けない')
+  // オーバーラップで入るカットは、前のカットより上のトラックで不透明度が上がる
+  const base = clips.find((c) => c.media.type === 'placeholder' && c.from >= 48)
+  assert.equal(base.track, 3)
+  assert.equal(base.from, 49, '不透明度 0 の最初のコマは落とす')
+  assert.ok(Math.abs(base.poses[2].opacity - 0.125) < 1e-9)
+  assert.equal(base.poses.at(-1).opacity, 1)
+  // 同じトラックでクリップが重ならない
+  for (const a of clips) for (const b of clips) if (a !== b && a.track === b.track) assert.ok(a.to <= b.from || b.to <= a.from)
+})
+
+await test('DaVinci: キーは誤差の範囲で減らし、動かなければ1つ', () => {
+  assert.deepEqual(simplifyKeys([[1], [1], [1]], 0.1), [0])
+  assert.deepEqual(simplifyKeys([[0], [1], [2], [3]], 0.1), [0, 3])
+  assert.deepEqual(simplifyKeys([[0], [0], [0], [5]], 0.1), [0, 2, 3], '止めからの切り替えは直前にキーが残る')
+})
+
+await test('DaVinci: FCPXML の時刻・位置・拡大・回転', () => {
+  const { p, clips } = davinciSample()
+  const nameOf = mediaNamer()
+  const sizes = { video: [1280, 720], image: [400, 200] }
+  const made = new Map()
+  const withFile = splitFades(clips).map((c) => {
+    const [w, h] = sizes[c.media.type] ?? [1920, 1080]
+    if (!made.has(c.media.key)) made.set(c.media.key, { name: nameOf('x', '', 'png'), w, h, disp: c.disp ? undefined : { w, h }, video: c.media.type === 'video', frames: c.to - c.from })
+    return { ...c, file: made.get(c.media.key) }
+  })
+  const xml = buildFcpxml({ title: 'a', width: p.width, height: p.height, fps: 24, total: 192, clips: withFile, music: { name: 'm.wav', seconds: 8, volume: 0.5, channels: 2, rate: 48000 }, root: folderUrl('D:\\OP\\曲 1') })
+  assert.ok(xml.includes('頭 &amp; &lt;尾&gt;'))
+  assert.ok(xml.includes('src="file:///D:/OP/%E6%9B%B2%201/media/x.png"'))
+  assert.ok(xml.includes('amount="-6.0206dB"'))
+  if (process.env.FCPXML_OUT) fs.writeFileSync(process.env.FCPXML_OUT, xml) // Resolve で開いて確かめる用
+  // 400×200 は枠に収めると 4.8 倍。等倍に戻す 1/4.8 から、2 倍の 2/4.8 へ
+  const lane = (n) => new RegExp(`<spine lane="${n}" offset="0s">([\\s\\S]*?)</spine>`).exec(xml)[1]
+  const pic = /<video [\s\S]*?<\/video>/.exec(lane(2))[0]
+  assert.ok(pic.includes('offset="12/24s" start="0s" duration="24/24s"'))
+  assert.ok(pic.includes('scale="0.20833 0.20833"'))
+  assert.match(pic, /name="position".*?time="23\/24s" value="9\.58\d* -4\.79\d*"/, '高さの % で、下は負')
+  assert.match(pic, /name="rotation".*?time="23\/24s" value="-28\.75"/, '時計回りは負')
+  // トラックごとに 0 秒からすき間なくつながる(Resolve に段を詰めさせない)
+  for (const n of [1, 2, 3, 4, 5]) {
+    let at = 0
+    for (const m of lane(n).matchAll(/^<(?:video|asset-clip|gap) [^>]*?offset="(\d+)[^"]*"[^>]*?duration="(\d+)/gm)) {
+      assert.equal(+m[1], at)
+      at += +m[2]
+    }
+    assert.ok(at > 0)
+  }
+  // 不透明度のキーは Resolve が読まないので使わない。フェードはディゾルブに
+  assert.ok(!xml.includes('name="amount"'))
+  assert.match(lane(3), /<transition name="Cross Dissolve" offset="37\/24s" duration="10\/24s">.*\n<video [^>]*offset="37\/24s"/, '白飛びは濃くなっていく')
+  assert.ok(!/adjust-blend/.test(lane(3)))
+  // Resolve は素材の名前をクリップ名に使う
+  assert.match(xml, /<asset [^>]*name="C01 頭 &amp; &lt;尾&gt;"/)
+  assert.match(lane(-1), /srcEnable="audio"/)
+})
+
+await test('DaVinci: フェードはディゾルブ、ほかの不透明度の変化は切り分け', () => {
+  const clip = (from, ops, track = 0) => ({ track, from, to: from + ops.length, poses: ops.map((opacity) => ({ x: 0, y: 0, scale: 1, rot: 0, opacity })) })
+  const [a] = splitFades([clip(10, [0.1, 0.5, 0.9, 1, 1, 0.8, 0.4, 0.1])])
+  assert.deepEqual([a.from, a.to, a.amount, a.fadeIn, a.fadeOut], [10, 18, 1, 3, 3])
+  // 白から明ける: 最初から濃く、だんだん消える
+  const [w] = splitFades([clip(0, [1, 0.75, 0.5, 0.25])])
+  assert.deepEqual([w.amount, w.fadeIn, w.fadeOut], [1, 0, 3])
+  // 隣とくっついているときは1コマ空ける
+  const [x, y] = splitFades([clip(0, [1, 0.75, 0.5, 0.25]), clip(4, [1, 1])])
+  assert.deepEqual([x.to, x.fadeOut, y.from], [3, 2, 4])
+  // 途中で薄くなるもの、0 から始まらないものは切り分ける
+  const dip = splitFades([clip(5, [1, 1, 0.5, 0.5, 1])])
+  assert.deepEqual(dip.map((c) => [c.from, c.to, c.inF, c.amount]), [[5, 7, 0, 1], [7, 9, 2, 0.5], [9, 10, 4, 1]])
+  const all = splitFades([clip(0, [0.1, 0.5, 0.9, 1, 1])], { steps: true })
+  assert.deepEqual(all.map((c) => c.amount), [0.1, 0.5, 0.9, 1])
+  assert.ok(all.every((c) => !c.fadeIn && !c.fadeOut))
+})
+
+await test('DaVinci: 「すべて展開」でできる ZIP と同じ名前のフォルダを指す', () => {
+  assert.equal(extractedFolder('C:\\作品\\', 'op_davinci.zip'), 'C:\\作品\\op_davinci')
+  assert.equal(extractedFolder('"C:\\作品"', 'op.zip'), 'C:\\作品\\op')
+  assert.equal(extractedFolder('/Users/a', 'op.zip'), '/Users/a/op')
+  assert.equal(extractedFolder('作品', 'op.zip'), '', '絶対パスでなければ使わない')
+})
+
+await test('DaVinci: 12fps は 24fps のタイムラインに直し、フォルダは空なら空のまま', () => {
+  const file = { name: 'a.png', w: 1920, h: 1080 }
+  const clip = { track: 0, from: 3, to: 6, name: 'x', blend: 'multiply', disp: { w: 1920, h: 1080 }, file, poses: Array(3).fill({ x: 0, y: 0, scale: 1, rot: 0, opacity: 1 }) }
+  const xml = buildFcpxml({ title: 'a', width: 1920, height: 1080, fps: 12, total: 12, clips: [clip], music: null, root: 'file:///x' })
+  assert.ok(xml.includes('frameDuration="1/24s"'))
+  assert.ok(xml.includes('offset="6/24s" start="0s" duration="6/24s"'))
+  assert.ok(xml.includes('mode="4"'))
+  assert.equal(folderUrl('  '), '')
+  assert.equal(folderUrl('/Users/a b/x/'), 'file:///Users/a%20b/x')
 })
 
 console.log(`\n${n} 件 OK`)

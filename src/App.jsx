@@ -16,6 +16,7 @@ import { drawFrame, fmtTime, layerSize } from './engine/render.js'
 import { packProject, unpackProject, isBundleFile } from './engine/bundle.js'
 import { exportMp4, exportPng } from './engine/exportVideo.js'
 import { exportBlender } from './engine/blender.js'
+import { exportDavinci, extractedFolder, isAbsoluteDir } from './engine/davinci.js'
 import { idbDelete, idbGet, idbPut, saveBlob, pickSaveTarget, writeSaveTarget, discardSaveTarget, canPickSaveFile, isIPadLike } from './engine/saveFile.js'
 import { uid } from './engine/ids.js'
 import { useHistory, usePlayerTime, useStoreVersion } from './hooks.js'
@@ -495,6 +496,7 @@ export default function App() {
       mp4: [`${fileBase}${opts.range === 'cut' ? '_' + cutName(cur).split(' ')[0] : ''}.mp4`, 'video/mp4', 'mp4', '動画'],
       png: [`${fileBase}_${cutName(cur).split(' ')[0]}_${Math.round(player.time() * project.fps)}f.png`, 'image/png', 'png', '画像'],
       blender: [`${fileBase}_blender.zip`, 'application/zip', 'zip', 'Blender 用 ZIP'],
+      davinci: [`${fileBase}_davinci.zip`, 'application/zip', 'zip', 'DaVinci Resolve 用 ZIP'],
     }
     const [name, mime, ext, description] = names[kind]
     let target
@@ -508,6 +510,7 @@ export default function App() {
     const ac = new AbortController()
     try {
       let blob
+      let note = ''
       if (kind === 'mp4') {
         const from = opts.range === 'cut' ? cur.start : 0
         const to = opts.range === 'cut' ? cur.end : duration
@@ -521,12 +524,24 @@ export default function App() {
         if (r.noAudio) say('このブラウザでは音声(AAC)を入れられないため、映像だけで書き出しました', 6000)
       } else if (kind === 'png') {
         blob = await exportPng({ project, spans, store, three, t: player.time(), getVideo: (item) => item.el })
+      } else if (kind === 'davinci') {
+        const abort = () => ac.abort()
+        // 素材は「展開するフォルダ\ZIP の名前\media\…」の絶対パスで指す(Resolve は相対パスを探せない)
+        const folder = extractedFolder(opts.folder, target.name ?? name)
+        setBusy({ label: 'DaVinci Resolve 用にまとめています…', abort })
+        const r = await exportDavinci({
+          project, spans, store, three, duration, placeholder: opts.placeholder ?? true, steps: opts.steps ?? false, folder, title: fileBase, signal: ac.signal,
+          onProgress: (done, total, label) => setBusy({ label, done, total, abort }),
+        })
+        blob = r.blob
+        note = folder ? `。${folder} になるように展開してから開いてください` : '。展開するフォルダを入れていないので、Resolve で素材の再リンクが要ります'
+        if (r.warnings.length) note += `(確認してほしいところが ${r.warnings.length} 件あります。README.txt を見てください)`
       } else {
         setBusy({ label: 'Blender 用にまとめています…' })
         blob = await exportBlender(project, store, duration)
       }
       const r = await writeSaveTarget(target, blob)
-      say(`書き出しました: ${r.name}`)
+      say(`書き出しました: ${r.name}${note}`, note ? 10000 : 3500)
     } catch (e) {
       await discardSaveTarget(target)
       say(e.name === 'AbortError' ? '書き出しをやめました' : `書き出せませんでした: ${e.message}`, 6000)
@@ -813,7 +828,7 @@ export default function App() {
       {settings && <Settings project={project} setProject={setProject} hasMusic={!!musicItem} onTap={tapTempo} onClose={() => setSettings(false)} />}
       {exportOpen && <ExportDialog onRun={runExport} onClose={() => setExportOpen(false)} />}
       {assetsOpen && (
-        <AssetsDialog project={project} spans={spans} initialCutId={span?.cut.id ?? 'all'} store={store} onDownload={downloadAsset} onDownloadZip={downloadAssetsZip} onClose={() => setAssetsOpen(false)} />
+        <AssetsDialog project={project} spans={spans} initialCutId={span?.cut.id ?? 'all'} store={store} onDownload={downloadAsset} onDownloadZip={downloadAssetsZip} onDavinci={() => { setAssetsOpen(false); setExportOpen(true) }} onClose={() => setAssetsOpen(false)} />
       )}
 
       {restore && (
@@ -896,6 +911,22 @@ function ExportDialog({ onRun, onClose }) {
   const [range, setRange] = useState('all')
   const [scale, setScale] = useState(1)
   const [placeholder, setPlaceholder] = useState(true)
+  const [folder, setFolder] = useState(() => {
+    try {
+      return localStorage.getItem('davinci:dir') ?? ''
+    } catch {
+      return ''
+    }
+  })
+  const [steps, setSteps] = useState(false)
+  const runDavinci = () => {
+    try {
+      localStorage.setItem('davinci:dir', folder.trim())
+    } catch {
+      /* 覚えられなくても書き出しはできる */
+    }
+    onRun('davinci', { placeholder, folder, steps })
+  }
   return (
     <div className="modal-back" onClick={onClose}>
       <div className="dialog" onClick={(e) => e.stopPropagation()}>
@@ -914,6 +945,24 @@ function ExportDialog({ onRun, onClose }) {
         <h4>🖼 今のコマを PNG</h4>
         <p className="muted small-text">3D のレイアウトやペイントを、生成ツールなどへ渡す下絵にできます。</p>
         <div className="row"><button onClick={() => onRun('png')}>PNG を書き出す</button></div>
+        <h4>🎞 DaVinci Resolve へ</h4>
+        <p className="muted small-text">曲・切り抜いた動画・画像・文字・白飛び / 暗転を、並べた状態のままタイムラインにします。ZIP を下のフォルダに置いて「すべて展開」し、Resolve の「ファイル &gt; 読み込み &gt; タイムライン」で timeline.fcpxml を開きます。</p>
+        <label>
+          ZIP を展開するフォルダ
+          <input type="text" value={folder} placeholder="例: C:\Users\…\作品フォルダ" spellCheck={false} onChange={(e) => setFolder(e.target.value)} />
+        </label>
+        <p className="muted small-text">
+          {folder.trim() && !isAbsoluteDir(folder)
+            ? 'C:\\ や / から始まるフォルダの場所を入れてください'
+            : 'ZIP を置くフォルダの場所です(「すべて展開」でできる、ZIP と同じ名前のフォルダは書かなくて大丈夫)。Resolve は素材をこの場所で探すので、展開したあとは動かさないでください。空だと、Resolve で素材の再リンクが要ります。'}
+        </p>
+        <div className="row wrap">
+          <label className="inline"><input type="checkbox" checked={steps} onChange={(e) => setSteps(e.target.checked)} /> 動きとフェードを細かいクリップに分けて入れる(Resolve で動きやフェードが出ないとき用)</label>
+        </div>
+        <div className="row wrap">
+          <button onClick={runDavinci}>DaVinci Resolve 用 ZIP を書き出す</button>
+          <label className="inline"><input type="checkbox" checked={placeholder} onChange={(e) => setPlaceholder(e.target.checked)} /> 空のカットに番号を出す</label>
+        </div>
         <h4>🟧 Blender へ</h4>
         <p className="muted small-text">ZIP を展開して、Blender で build_op_scene.py を実行すると、曲・カット・2D レイヤー(キー付き)がビデオシーケンサーに、3D の配置とカメラがカットごとのシーンに組み上がります。</p>
         <div className="row"><button onClick={() => onRun('blender')}>Blender 用 ZIP を書き出す</button></div>
@@ -934,7 +983,7 @@ function fmtSize(bytes) {
  * 使っている素材の一覧。カットを選ぶと、そのカットで使っている素材だけになる。
  * 1つずつ、またはまとめて ZIP で、元のファイルのまま取り出せる
  */
-function AssetsDialog({ project, spans, initialCutId, store, onDownload, onDownloadZip, onClose }) {
+function AssetsDialog({ project, spans, initialCutId, store, onDownload, onDownloadZip, onDavinci, onClose }) {
   const [cutId, setCutId] = useState(initialCutId)
   const usages = assetUsages(project, spans)
   const tagsOf = assetCutTags(project, spans)
@@ -982,6 +1031,7 @@ function AssetsDialog({ project, spans, initialCutId, store, onDownload, onDownl
         )}
         <div className="row">
           <button onClick={() => onDownloadZip(ids, short)} disabled={ids.length === 0}>{sel ? `${short} の素材を ZIP で` : '全部を ZIP で'}ダウンロード</button>
+          <button onClick={onDavinci} title="並べた状態のまま DaVinci Resolve で開ける形で書き出します">DaVinci Resolve 用…</button>
           <span className="grow" />
           <button onClick={onClose}>閉じる</button>
         </div>

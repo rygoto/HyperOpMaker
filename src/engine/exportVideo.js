@@ -15,6 +15,7 @@ import {
   Mp4OutputFormat,
   Output,
   QUALITY_HIGH,
+  QUALITY_VERY_HIGH,
   canEncodeAudio,
   canEncodeVideo,
 } from 'mediabunny'
@@ -83,8 +84,10 @@ async function openReader(file, times) {
     const key = await new EncodedPacketSink(track).getFirstKeyPacket({ metadataOnly: true }).catch(() => null)
     const head = Math.max(first, key?.timestamp ?? first)
     const gen = sink.canvasesAtTimestamps(times.filter((t) => t != null).map((t) => Math.max(t, head)))
+    const transparent = await track.canBeTransparent().catch(() => false)
     let last = null
     return {
+      transparent,
       async at(i) {
         if (times[i] == null) return last
         const { value } = await gen.next()
@@ -176,6 +179,80 @@ export async function exportMp4(opts) {
   aborted(signal)
   await output.finalize()
   return { blob: new Blob([output.target.buffer], { type: 'video/mp4' }), noAudio: !!audio && !audioSource }
+}
+
+/**
+ * total コマ(fps)の絵を、音なしの MP4 にする。draw(ctx, i, W, H) が i コマ目を描く。
+ * 編集ソフトに渡す素材用なので画質は高め、キーフレームは細かめ(スクラブが重くならないように)
+ */
+async function encodeFrames({ width, height, fps, total, draw, onProgress, signal }) {
+  let W = even(width)
+  let H = even(height)
+  const can = (w, h) => canEncodeVideo('avc', { width: w, height: h, quality: QUALITY_VERY_HIGH })
+  if (typeof VideoEncoder === 'undefined') throw new Error('このブラウザでは動画の切り抜き(H.264 エンコード)ができません。Chrome / Edge / 新しい Safari をお使いください')
+  if (!(await can(W, H))) {
+    // 大きすぎてエンコードできないときは、長辺を 3840 に縮める
+    const k = Math.min(1, 3840 / Math.max(W, H))
+    W = even(W * k)
+    H = even(H * k)
+    if (!(await can(W, H))) throw new Error('この大きさの動画は、このブラウザではエンコードできません')
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = W
+  canvas.height = H
+  const ctx = canvas.getContext('2d', { alpha: false })
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() })
+  const video = new CanvasSource(canvas, { codec: 'avc', quality: QUALITY_VERY_HIGH })
+  output.addVideoTrack(video, { frameRate: fps })
+  await output.start()
+  try {
+    for (let i = 0; i < total; i++) {
+      aborted(signal)
+      ctx.fillStyle = '#000'
+      ctx.fillRect(0, 0, W, H)
+      await draw(ctx, i, W, H)
+      await video.add(i / fps, 1 / fps, { keyFrame: i % Math.max(1, Math.round(fps / 2)) === 0 })
+      if (i % 5 === 0) onProgress?.(i + 1, total)
+    }
+    await output.finalize()
+  } catch (e) {
+    await output.cancel().catch(() => {})
+    throw e
+  }
+  return { blob: new Blob([output.target.buffer], { type: 'video/mp4' }), width: W, height: H }
+}
+
+/**
+ * 動画素材から、使っているところだけを切り抜いた MP4 を作る。
+ * times … 出力の各コマで使う、素材の秒(くり返し・最後のコマで止める、もこの並びで表す)
+ */
+export async function bakeVideoClip(item, times, { fps, onProgress, signal }) {
+  const dur = item.duration || 0
+  const reader = await openReader(item.file, times.map((t) => Math.min(Math.max(0, t), Math.max(0, dur - 0.01)) + 0.002))
+  if (!reader) throw new Error(`動画を切り抜けませんでした: ${item.file.name}`)
+  try {
+    const r = await encodeFrames({
+      width: item.width, height: item.height, fps, total: times.length, onProgress, signal,
+      draw: async (ctx, i, W, H) => {
+        const c = await reader.at(i)
+        if (c) ctx.drawImage(c, 0, 0, W, H)
+      },
+    })
+    return { ...r, transparent: reader.transparent }
+  } finally {
+    await reader.close().catch(() => {})
+  }
+}
+
+/** 3D レイアウトを MP4 にする。locals … 各コマの、カット頭からの秒 */
+export function bakeThreeClip(three, setup, store, locals, { width, height, fps, onProgress, signal }) {
+  return encodeFrames({
+    width, height, fps, total: locals.length, onProgress, signal,
+    draw: (ctx, i, W, H) => {
+      const c = three.render(setup, locals[i], W, H, store)
+      if (c) ctx.drawImage(c, 0, 0, W, H)
+    },
+  })
 }
 
 /** 今のコマを PNG にする(生成 AI などへ渡す下絵・レイアウト用) */
