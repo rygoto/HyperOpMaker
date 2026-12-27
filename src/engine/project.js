@@ -165,12 +165,26 @@ export function newTextLayer(text = 'テキスト') {
     strokeColor: '#000000',
     strokeWidth: 0, // ピクセル(0 = フチなし)
     shadow: true,
+    // 背景の帯(にじんで背景に溶ける黒帯)と、帯の下に引く線
+    band: false,
+    bandColor: '#000000',
+    bandOpacity: 0.75,
+    bandFade: 'left', // 'left' | 'right' | 'both' | 'none' … 長くぼかして溶かす側(縦書きは left = 上 / right = 下)
+    bandSoft: 0.5, // 縁のにじみ 0〜1
+    line: false,
+    lineColor: '#46d2e6',
     inAnim: 'fade',
     inDur: 0.5,
     outAnim: 'fade',
     outDur: 0.5,
   }
 }
+
+export const BAND_FADE_NAMES = { left: '左へ溶ける', right: '右へ溶ける', both: '両側へ溶ける', none: '溶かさない' }
+export const BAND_FADE_NAMES_V = { left: '上へ溶ける', right: '下へ溶ける', both: '上下へ溶ける', none: '溶かさない' }
+
+/** 「帯付き」の見た目(黒帯がにじんで溶け、下に色の線)。文言や位置はそのまま */
+export const TEXT_STYLE_BAND = { band: true, bandColor: '#000000', bandOpacity: 0.8, bandFade: 'left', bandSoft: 0.5, line: true, lineColor: '#46d2e6', font: 'mincho', fontCustom: '', bold: false, color: '#ffffff', strokeWidth: 0, shadow: true }
 
 export const TEXT_FONTS = {
   gothic: { name: 'ゴシック', css: '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", system-ui, sans-serif' },

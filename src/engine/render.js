@@ -22,7 +22,7 @@ export function fitRect(sw, sh, dw, dh, mode = 'cover') {
   return { x: (dw - w) / 2, y: (dh - h) / 2, w, h }
 }
 
-function drawPlaceholder(ctx, span, W, H, fps) {
+export function drawPlaceholder(ctx, span, W, H, fps) {
   const c = span.cut
   const g = ctx.createLinearGradient(0, 0, W, H)
   g.addColorStop(0, '#24252b')
@@ -290,8 +290,65 @@ export function textLayout(layer) {
   return out
 }
 
+/**
+ * 文字の後ろの帯と、帯の下の線。箱の座標(左上が 0, 0)で描く。
+ * 帯は溶かす側に長く伸ばして透明へグラデーションし、縁を blur でにじませる
+ */
+function drawBand(ctx, layer, L, alpha, sc) {
+  if (alpha <= 0) return
+  const v = L.vertical
+  const size = L.size
+  const fade = layer.bandFade ?? 'left'
+  const F = size * 2.5 // 溶ける部分の長さ
+  const padMain = size * 0.6 // 文字の並ぶ向きの余白
+  const padCross = size * 0.22 // それと直角の向きの余白
+  const len = v ? L.h : L.w
+  const cross = v ? L.w : L.h
+  const s0 = -padMain - (fade === 'left' || fade === 'both' ? F : 0)
+  const s1 = len + padMain + (fade === 'right' || fade === 'both' ? F : 0)
+  // 並ぶ向きのグラデーション(溶かす側は透明から)
+  const grad = (color, a) => {
+    const g = v ? ctx.createLinearGradient(0, s0, 0, s1) : ctx.createLinearGradient(s0, 0, s1, 0)
+    const k = F / Math.max(1, s1 - s0)
+    const c = hexA(color, a)
+    const clear = hexA(color, 0)
+    g.addColorStop(0, fade === 'left' || fade === 'both' ? clear : c)
+    if (fade === 'left' || fade === 'both') g.addColorStop(k, c)
+    if (fade === 'right' || fade === 'both') g.addColorStop(1 - k, c)
+    g.addColorStop(1, fade === 'right' || fade === 'both' ? clear : c)
+    return g
+  }
+  const rect = (a0, a1, b0, b1) => (v ? ctx.fillRect(b0, a0, b1 - b0, a1 - a0) : ctx.fillRect(a0, b0, a1 - a0, b1 - b0))
+  ctx.save()
+  if (layer.band) {
+    const soft = Math.max(0, Math.min(1, layer.bandSoft ?? 0.5))
+    // blur は変形に乗らないので画面上の大きさで
+    if (soft > 0) ctx.filter = `blur(${soft * size * 0.35 * sc}px)`
+    ctx.fillStyle = grad(layer.bandColor || '#000', Math.max(0, Math.min(1, layer.bandOpacity ?? 0.75)) * alpha)
+    rect(s0, s1, -padCross, cross + padCross)
+    ctx.filter = 'none'
+  }
+  if (layer.line) {
+    // 帯の下(縦書きは左)に細い線。同じ色で少し光らせる
+    const t = Math.max(1, size * 0.045)
+    const at = v ? -padCross - t * 2 : cross + padCross + t
+    ctx.shadowColor = layer.lineColor || '#46d2e6'
+    ctx.shadowBlur = size * 0.25 * sc
+    ctx.fillStyle = grad(layer.lineColor || '#46d2e6', alpha)
+    rect(s0 + (fade === 'left' || fade === 'both' ? F * 0.3 : 0), s1, at, at + t)
+  }
+  ctx.restore()
+}
+
+/** '#rrggbb' と不透明度から rgba() */
+function hexA(hex, a) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '')
+  const n = m ? parseInt(m[1], 16) : 0
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${Math.max(0, Math.min(1, a))})`
+}
+
 /** 文字レイヤーを描く。state は textAnimState の結果 */
-function drawText(ctx, layer, pose, state, W, H, k) {
+export function drawText(ctx, layer, pose, state, W, H, k) {
   if (pose.opacity <= 0) return
   const L = textLayout(layer)
   const n = L.lines.reduce((m, l) => m + l.chars.length, 0)
@@ -314,7 +371,7 @@ function drawText(ctx, layer, pose, state, W, H, k) {
   }
   if (anim === 'wipe') {
     // 横書きは左から、縦書きは上から拭く
-    const pad = L.size + (layer.strokeWidth ?? 0) * 2
+    const pad = L.size * (layer.band ? 4 : 1) + (layer.strokeWidth ?? 0) * 2
     const len = L.vertical ? L.h : L.w
     const s0 = out ? len * (1 - e) : -pad
     const s1 = out ? len + pad : len * e
@@ -323,6 +380,7 @@ function drawText(ctx, layer, pose, state, W, H, k) {
     else ctx.rect(s0, -pad, Math.max(0, s1 - s0), L.h + pad * 2)
     ctx.clip()
   }
+  if (layer.band || layer.line) drawBand(ctx, layer, L, anim === 'none' || anim === 'wipe' ? 1 : anim === 'fade' || anim === 'rise' ? alpha : e, sc)
   // 1文字ずつ並べる(1文字ずつの動きに使う。フチは全部描いてから中を塗るので、隣の文字のフチが乗らない)
   const glyphs = []
   let i = 0

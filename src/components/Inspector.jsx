@@ -1,4 +1,4 @@
-import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, EFFECT_ANCHOR_NAMES, EFFECT_DIR_NAMES, EFFECT_PRESETS, TEXT_ANIM_NAMES, TEXT_FONTS, TRANSITION_DEFAULT_DURATION, cutName, effectRange, layerPose, layerRange, trimLayerEnd, trimLayerStart } from '../engine/project.js'
+import { AFTER_NAMES, EASE_NAMES, CUT_COLORS, EFFECT_ANCHOR_NAMES, EFFECT_DIR_NAMES, EFFECT_PRESETS, TEXT_ANIM_NAMES, TEXT_FONTS, TEXT_STYLE_BAND, BAND_FADE_NAMES, BAND_FADE_NAMES_V, TRANSITION_DEFAULT_DURATION, cutName, effectRange, layerPose, layerRange, trimLayerEnd, trimLayerStart } from '../engine/project.js'
 import { fmtTime, textLayout } from '../engine/render.js'
 import { VISUAL_ACCEPT } from '../engine/assets.js'
 import { useRef, useState } from 'react'
@@ -376,6 +376,30 @@ function TextPanel({ project, layer, local, actions: a }) {
         ))}
         <label className="inline">{layer.vertical ? '列間' : '行間'} <Num value={layer.lineHeight ?? 1.35} step={0.05} min={0.5} width={52} onChange={(v) => set({ lineHeight: Math.max(0.5, v) }, 'tlh-' + layer.id)} /></label>
         <label className="inline">字間 <Num value={layer.letterSpacing ?? 0} step={0.02} width={52} onChange={(v) => set({ letterSpacing: v }, 'tls-' + layer.id)} /></label>
+      </div>
+      <h5>背景の帯 <button className="small" onClick={() => set(TEXT_STYLE_BAND)} title="黒帯がにじんで溶け、下に色の線が入る見た目にする">帯付きにする</button></h5>
+      <div className="row wrap">
+        <label className="inline"><input type="checkbox" checked={!!layer.band} onChange={(e) => set({ band: e.target.checked })} /> 帯</label>
+        {layer.band && <>
+          <input type="color" value={layer.bandColor ?? '#000000'} onChange={(e) => set({ bandColor: e.target.value }, 'tbc-' + layer.id)} />
+          <select value={layer.bandFade ?? 'left'} onChange={(e) => set({ bandFade: e.target.value })}>
+            {Object.entries(layer.vertical ? BAND_FADE_NAMES_V : BAND_FADE_NAMES).map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+          </select>
+        </>}
+      </div>
+      {layer.band && <>
+        <label>
+          濃さ <input type="range" min="0" max="1" step="0.01" value={layer.bandOpacity ?? 0.75} onChange={(e) => set({ bandOpacity: +e.target.value }, 'tbo-' + layer.id)} />
+          <span className="num">{Math.round((layer.bandOpacity ?? 0.75) * 100)}%</span>
+        </label>
+        <label>
+          にじみ <input type="range" min="0" max="1" step="0.01" value={layer.bandSoft ?? 0.5} onChange={(e) => set({ bandSoft: +e.target.value }, 'tbs-' + layer.id)} />
+          <span className="num">{Math.round((layer.bandSoft ?? 0.5) * 100)}%</span>
+        </label>
+      </>}
+      <div className="row wrap">
+        <label className="inline"><input type="checkbox" checked={!!layer.line} onChange={(e) => set({ line: e.target.checked })} /> {layer.vertical ? '左に線' : '下に線'}</label>
+        {layer.line && <input type="color" value={layer.lineColor ?? '#46d2e6'} onChange={(e) => set({ lineColor: e.target.value }, 'tlc-' + layer.id)} />}
       </div>
       <div className="row wrap">
         <span className="muted small-text">置く所</span>
